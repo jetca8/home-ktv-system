@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
@@ -27,6 +28,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.jawnnypoo.physicslayout.Physics
 import com.jawnnypoo.physicslayout.PhysicsConfig
 import com.jawnnypoo.physicslayout.PhysicsFrameLayout
@@ -76,6 +78,7 @@ class MainActivity : Activity() {
     private val progressHandler = Handler(Looper.getMainLooper())
     private val roomHandler = Handler(Looper.getMainLooper())
     private val statusHandler = Handler(Looper.getMainLooper())
+    private val hudHandler = Handler(Looper.getMainLooper())
     private val interactionHandler = Handler(Looper.getMainLooper())
     private val progressTicker = object : Runnable {
         override fun run() {
@@ -95,7 +98,14 @@ class MainActivity : Activity() {
             roomHandler.postDelayed(this, SNAPSHOT_POLL_INTERVAL_MS)
         }
     }
+    private val bootstrapRetryRunnable = Runnable { performRoomBootstrap() }
+    private val realtimeReconnectRunnable = Runnable {
+        if (roomModeActive && roomBootstrapped) {
+            openRealtime()
+        }
+    }
     private val verifyTrackSelectionRunnable = Runnable { applyPendingTrackSelection() }
+    private val hudAutoFadeRunnable = Runnable { fadeOutPlaybackHudIfPlaying() }
     private val hideStatusNoticeRunnable = Runnable { hideStatusNotice() }
 
     private var config: LaunchConfig = LaunchConfig.from(null, null, null)
@@ -105,6 +115,10 @@ class MainActivity : Activity() {
     private var playerClient: PlayerApiClient? = null
     private var realtimeSocket: WebSocket? = null
     private var roomModeActive = false
+    private var roomBootstrapped = false
+    private var realtimeAttemptId = 0
+    private var playbackGeneration = 0
+    private var lastBackPressedAtMs = 0L
     private var deviceId: String = ""
     private var activeTarget: PlaybackTarget? = null
     private var latestSnapshot: RoomSnapshot? = null
@@ -151,8 +165,17 @@ class MainActivity : Activity() {
         hideSystemUi()
         progressHandler.post(progressTicker)
         if (roomModeActive) {
-            roomHandler.post(heartbeatTicker)
-            roomHandler.post(snapshotPoller)
+            if (roomBootstrapped) {
+                roomHandler.removeCallbacks(heartbeatTicker)
+                roomHandler.post(heartbeatTicker)
+                roomHandler.removeCallbacks(snapshotPoller)
+                roomHandler.post(snapshotPoller)
+                if (realtimeSocket == null) {
+                    openRealtime()
+                }
+            } else {
+                performRoomBootstrap()
+            }
         }
     }
 
@@ -161,12 +184,16 @@ class MainActivity : Activity() {
         progressHandler.removeCallbacks(progressTicker)
         roomHandler.removeCallbacks(heartbeatTicker)
         roomHandler.removeCallbacks(snapshotPoller)
+        roomHandler.removeCallbacks(bootstrapRetryRunnable)
+        roomHandler.removeCallbacks(realtimeReconnectRunnable)
+        hudHandler.removeCallbacks(hudAutoFadeRunnable)
     }
 
     override fun onDestroy() {
         stopRoomRuntime()
         progressHandler.removeCallbacks(progressTicker)
         statusHandler.removeCallbacksAndMessages(null)
+        hudHandler.removeCallbacksAndMessages(null)
         interactionHandler.removeCallbacksAndMessages(null)
         if (::mediaPlayer.isInitialized) {
             mediaPlayer.setEventListener(null)
@@ -182,6 +209,17 @@ class MainActivity : Activity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
+            KeyEvent.KEYCODE_BACK -> {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressedAtMs <= BACK_EXIT_INTERVAL_MS) {
+                    finish()
+                } else {
+                    lastBackPressedAtMs = now
+                    Toast.makeText(this, "再按一次返回键退出 HomeKTV", Toast.LENGTH_SHORT).show()
+                }
+                true
+            }
+
             KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_SETTINGS,
             KeyEvent.KEYCODE_INFO,
@@ -208,6 +246,7 @@ class MainActivity : Activity() {
 
             KeyEvent.KEYCODE_MEDIA_NEXT,
             KeyEvent.KEYCODE_BUTTON_R1 -> {
+                revealPlaybackHud(autoFade = true)
                 if (roomModeActive) {
                     requestVocalSwitch()
                 } else {
@@ -218,18 +257,21 @@ class MainActivity : Activity() {
 
             KeyEvent.KEYCODE_DPAD_LEFT,
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                revealPlaybackHud(autoFade = true)
                 seekBy(-10_000L)
                 true
             }
 
             KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                revealPlaybackHud(autoFade = true)
                 seekBy(10_000L)
                 true
             }
 
             KeyEvent.KEYCODE_DPAD_UP,
             KeyEvent.KEYCODE_DPAD_DOWN -> {
+                revealPlaybackHud(autoFade = true)
                 if (roomModeActive) {
                     requestVocalSwitch()
                 } else {
@@ -866,6 +908,8 @@ class MainActivity : Activity() {
     private fun startRoomMode(config: LaunchConfig) {
         stopRoomRuntime(closeSocketOnly = true)
         roomModeActive = true
+        roomBootstrapped = false
+        playbackGeneration = 0
         clearRoomInteractions()
         activeTarget = null
         latestSnapshot = null
@@ -885,18 +929,28 @@ class MainActivity : Activity() {
         val resolved = resolveDeviceId(config)
         deviceId = resolved
         playerClient = PlayerApiClient(config.apiBaseUrl)
-        setStatus("正在注册电视")
         progressText.text = "00:00 / --:--"
         renderRequester(null)
         renderNowPlayingOsd(null)
         refreshAudioTrackText()
 
-        playerClient?.bootstrap(
+        performRoomBootstrap()
+    }
+
+    private fun performRoomBootstrap() {
+        if (!roomModeActive) return
+        val client = playerClient ?: return
+        roomHandler.removeCallbacks(bootstrapRetryRunnable)
+        setStatus("正在注册电视")
+
+        client.bootstrap(
             roomSlug = config.roomSlug,
             deviceId = deviceId,
             deviceName = config.deviceName,
             callback = uiCallback(
                 onSuccess = { result ->
+                    if (!roomModeActive) return@uiCallback
+                    roomBootstrapped = true
                     setStatus("电视在线，等待点歌")
                     result.snapshot?.let(::applyRoomSnapshot)
                     openRealtime()
@@ -906,9 +960,11 @@ class MainActivity : Activity() {
                     roomHandler.postDelayed(snapshotPoller, SNAPSHOT_POLL_INTERVAL_MS)
                 },
                 onError = { error ->
-                    setStatus("电视注册失败：${error.shortMessage()}")
-                    roomHandler.removeCallbacks(snapshotPoller)
-                    roomHandler.postDelayed(snapshotPoller, 1500)
+                    if (!roomModeActive) return@uiCallback
+                    roomBootstrapped = false
+                    setStatus("电视注册失败，5秒后重试：${error.shortMessage()}")
+                    roomHandler.removeCallbacks(bootstrapRetryRunnable)
+                    roomHandler.postDelayed(bootstrapRetryRunnable, RECONNECT_RETRY_DELAY_MS)
                 },
             ),
         )
@@ -928,6 +984,10 @@ class MainActivity : Activity() {
 
     private fun openRealtime() {
         val client = playerClient ?: return
+        if (!roomModeActive || !roomBootstrapped) return
+        roomHandler.removeCallbacks(realtimeReconnectRunnable)
+        realtimeAttemptId += 1
+        val attemptId = realtimeAttemptId
         realtimeSocket?.close(1000, "reconnect")
         realtimeSocket = client.openRealtime(
             roomSlug = config.roomSlug,
@@ -935,37 +995,53 @@ class MainActivity : Activity() {
             listener = object : RoomRealtimeListener {
                 override fun onOpen() {
                     runOnUiThread {
+                        if (!roomModeActive || attemptId != realtimeAttemptId) return@runOnUiThread
                         if (activeTarget == null) {
                             setStatus("电视在线，等待点歌")
                         }
+                        fetchRoomSnapshot()
                     }
                 }
 
                 override fun onSnapshot(snapshot: RoomSnapshot) {
-                    runOnUiThread { applyRoomSnapshot(snapshot) }
+                    runOnUiThread {
+                        if (!roomModeActive || attemptId != realtimeAttemptId) return@runOnUiThread
+                        applyRoomSnapshot(snapshot)
+                    }
                 }
 
                 override fun onInteraction(interaction: RoomInteractionEvent) {
-                    runOnUiThread { renderRoomInteraction(interaction) }
+                    runOnUiThread {
+                        if (!roomModeActive || attemptId != realtimeAttemptId) return@runOnUiThread
+                        renderRoomInteraction(interaction)
+                    }
                 }
 
                 override fun onClosed(reason: String) {
                     runOnUiThread {
-                        if (roomModeActive) {
-                            setStatus("实时连接已断开，使用轮询")
-                        }
+                        if (!roomModeActive || attemptId != realtimeAttemptId) return@runOnUiThread
+                        realtimeSocket = null
+                        setStatus("实时连接已断开，5秒后重连")
+                        scheduleRealtimeReconnect()
                     }
                 }
 
                 override fun onError(error: Throwable) {
                     runOnUiThread {
-                        if (roomModeActive) {
-                            setStatus("实时连接异常，使用轮询：${error.shortMessage()}")
-                        }
+                        if (!roomModeActive || attemptId != realtimeAttemptId) return@runOnUiThread
+                        realtimeSocket = null
+                        setStatus("实时连接异常，5秒后重连：${error.shortMessage()}")
+                        scheduleRealtimeReconnect()
                     }
                 }
             },
         )
+    }
+
+    private fun scheduleRealtimeReconnect() {
+        if (!roomModeActive || !roomBootstrapped) return
+        roomHandler.removeCallbacks(realtimeReconnectRunnable)
+        roomHandler.postDelayed(realtimeReconnectRunnable, RECONNECT_RETRY_DELAY_MS)
     }
 
     private fun fetchRoomSnapshot() {
@@ -1030,6 +1106,7 @@ class MainActivity : Activity() {
             trackSelectAttemptKey = null
             trackSelectAttemptCount = 0
             applyPendingTrackSelection()
+            revealPlaybackHud(autoFade = true)
         }
     }
 
@@ -1063,6 +1140,7 @@ class MainActivity : Activity() {
 
     private fun playTarget(target: PlaybackTarget) {
         Log.i(TAG, "Play target: ${target.diagnosticLabel()} resume=${target.resumePositionMs}ms")
+        playbackGeneration += 1
         activeTarget = target
         selectedTrackKey = null
         trackSelectAttemptKey = null
@@ -1086,6 +1164,7 @@ class MainActivity : Activity() {
         currentMediaUrl = url
         renderRequester(target?.currentQueueEntryPreview?.requestedByName)
         renderNowPlayingOsd(target)
+        revealPlaybackHud(autoFade = false)
         setStatus("正在打开媒体")
         progressText.text = "00:00 / --:--"
         audioTrackText.text = "正在读取音轨"
@@ -1135,6 +1214,7 @@ class MainActivity : Activity() {
                 "active=${activeTarget?.diagnosticLabel()} pos=${currentPlaybackPositionMs()}ms",
         )
         roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
+        hudHandler.removeCallbacks(hudAutoFadeRunnable)
         activeTarget = null
         selectedTrackKey = null
         trackSelectAttemptKey = null
@@ -1164,6 +1244,7 @@ class MainActivity : Activity() {
         val target = activeTarget ?: latestSnapshot?.currentTarget ?: return
         val client = playerClient ?: return
         switchInFlight = true
+        revealPlaybackHud(autoFade = false)
         setStatus("正在切换原唱/伴唱")
         client.requestSwitchTransition(
             roomSlug = config.roomSlug,
@@ -1174,6 +1255,7 @@ class MainActivity : Activity() {
                     if (result.status != "ready" || switchTarget == null) {
                         switchInFlight = false
                         setStatus("暂无可切换音轨")
+                        revealPlaybackHud(autoFade = true)
                         return@uiCallback
                     }
                     commitSwitchTarget(target, switchTarget)
@@ -1181,6 +1263,7 @@ class MainActivity : Activity() {
                 onError = { error ->
                     switchInFlight = false
                     setStatus("原唱/伴唱切换失败：${error.shortMessage()}")
+                    revealPlaybackHud(autoFade = true)
                 },
             ),
         )
@@ -1198,6 +1281,7 @@ class MainActivity : Activity() {
                 switchInFlight = false
                 setStatus("已切换为 ${switchTarget.vocalMode.displayVocalMode()}")
                 refreshAudioTrackText()
+                revealPlaybackHud(autoFade = true)
                 roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
                 roomHandler.postDelayed(verifyTrackSelectionRunnable, TRACK_SELECT_VERIFY_DELAY_MS)
                 sendSwitchCommittedTelemetry(switchTarget)
@@ -1205,6 +1289,7 @@ class MainActivity : Activity() {
             } else {
                 switchInFlight = false
                 setStatus("原唱/伴唱切换失败，已保持当前播放")
+                revealPlaybackHud(autoFade = true)
                 sendSwitchFailedTelemetry(switchTarget, result.message)
             }
             return
@@ -1257,6 +1342,7 @@ class MainActivity : Activity() {
                 setStatus(if (target != null) "正在播放 · ${target.vocalMode.displayVocalMode()}" else "正在播放")
                 refreshAudioTrackText()
                 updateProgress()
+                revealPlaybackHud(autoFade = true, forceSchedule = true)
                 if (target != null && !switchInFlight) {
                     sendTelemetryOnce(
                         target = target,
@@ -1267,7 +1353,11 @@ class MainActivity : Activity() {
                 }
             }
 
-            MediaPlayer.Event.Paused -> setStatus("已暂停")
+            MediaPlayer.Event.Paused -> {
+                setStatus("已暂停")
+                revealPlaybackHud(autoFade = false)
+            }
+
             MediaPlayer.Event.Stopped -> {
                 if (!roomModeActive || activeTarget == null) {
                     setStatus("已停止")
@@ -1301,6 +1391,7 @@ class MainActivity : Activity() {
                     return
                 }
                 setStatus("播放失败")
+                revealPlaybackHud(autoFade = false)
                 activeTarget?.let { target ->
                     sendTelemetryOnce(
                         target = target,
@@ -1428,6 +1519,7 @@ class MainActivity : Activity() {
             setStatus("音轨切换失败")
         }
         refreshAudioTrackText()
+        revealPlaybackHud(autoFade = true)
     }
 
     private fun applyPlayerVolume(volumePercent: Int) {
@@ -1446,7 +1538,15 @@ class MainActivity : Activity() {
         message: String? = null,
         errorCode: String? = null,
     ) {
-        val key = listOf(eventType, target.queueEntryId, target.sourceType, target.assetId, target.vocalMode, stage).joinToString(":")
+        val key = listOf(
+            playbackGeneration.toString(),
+            eventType,
+            target.queueEntryId,
+            target.sourceType,
+            target.assetId,
+            target.vocalMode,
+            stage,
+        ).joinToString(":")
         if (!sentTelemetryKeys.add(key)) {
             Log.i(TAG, "Skip duplicate telemetry: event=$eventType stage=$stage target=${target.diagnosticLabel()}")
             return
@@ -1638,9 +1738,11 @@ class MainActivity : Activity() {
         if (mediaPlayer.isPlaying) {
             mediaPlayer.pause()
             setStatus("已暂停")
+            revealPlaybackHud(autoFade = false)
         } else {
             mediaPlayer.play()
             setStatus("正在播放")
+            revealPlaybackHud(autoFade = true, forceSchedule = true)
         }
     }
 
@@ -1653,6 +1755,30 @@ class MainActivity : Activity() {
         }
         mediaPlayer.setTime(next, true)
         updateProgress()
+    }
+
+    private fun shouldAutoFadePlaybackHud(): Boolean {
+        return ::mediaPlayer.isInitialized &&
+            mediaPlayer.isPlaying &&
+            currentMediaUrl != null &&
+            ::bottomPanel.isInitialized &&
+            bottomPanel.visibility == View.VISIBLE
+    }
+
+    private fun revealPlaybackHud(autoFade: Boolean, forceSchedule: Boolean = false) {
+        hudHandler.removeCallbacks(hudAutoFadeRunnable)
+        if (!::bottomPanel.isInitialized || bottomPanel.visibility != View.VISIBLE) return
+        bottomPanel.animate().cancel()
+        bottomPanel.animate().alpha(1f).setDuration(180L).start()
+        if (autoFade && (forceSchedule || shouldAutoFadePlaybackHud())) {
+            hudHandler.postDelayed(hudAutoFadeRunnable, HUD_AUTO_FADE_DELAY_MS)
+        }
+    }
+
+    private fun fadeOutPlaybackHudIfPlaying() {
+        if (!shouldAutoFadePlaybackHud()) return
+        bottomPanel.animate().cancel()
+        bottomPanel.animate().alpha(0f).setDuration(400L).start()
     }
 
     private fun refreshAudioTrackText() {
@@ -2404,7 +2530,15 @@ class MainActivity : Activity() {
 
     private fun renderPairingOverlay(state: TvPairingOverlayState) {
         idleBackgroundImage.visibility = if (state.showIdleBackground) View.VISIBLE else View.GONE
+        val wasHudVisible = bottomPanel.visibility == View.VISIBLE
         bottomPanel.visibility = if (state.showPlaybackHud) View.VISIBLE else View.GONE
+        if (state.showPlaybackHud && !wasHudVisible) {
+            revealPlaybackHud(autoFade = shouldAutoFadePlaybackHud())
+        } else if (!state.showPlaybackHud) {
+            hudHandler.removeCallbacks(hudAutoFadeRunnable)
+            bottomPanel.animate().cancel()
+            bottomPanel.alpha = 1f
+        }
         idlePairingOverlay.visibility = if (state.showIdlePairing) View.VISIBLE else View.GONE
         playingQrPanel.visibility = if (state.showPlayingQr && showPlayingQrPreference) View.VISIBLE else View.GONE
         updateIdleServerHint()
@@ -2488,10 +2622,14 @@ class MainActivity : Activity() {
         roomHandler.removeCallbacks(heartbeatTicker)
         roomHandler.removeCallbacks(snapshotPoller)
         roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
+        roomHandler.removeCallbacks(bootstrapRetryRunnable)
+        roomHandler.removeCallbacks(realtimeReconnectRunnable)
+        realtimeAttemptId += 1
         realtimeSocket?.close(1000, "stop room runtime")
         realtimeSocket = null
         if (!closeSocketOnly) {
             roomModeActive = false
+            roomBootstrapped = false
         }
     }
 
@@ -2589,8 +2727,8 @@ class MainActivity : Activity() {
 
     private fun idleStatusDotColor(label: String): Int {
         return when {
-            label.contains("冲突") || label.contains("异常") -> Color.rgb(248, 113, 113)
-            label.contains("注册") || label.contains("同步") -> Color.rgb(251, 191, 36)
+            label.contains("冲突") || label.contains("异常") || label.contains("失败") -> Color.rgb(248, 113, 113)
+            label.contains("注册") || label.contains("同步") || label.contains("重连") -> Color.rgb(251, 191, 36)
             else -> Color.rgb(52, 211, 153)
         }
     }
@@ -2647,6 +2785,9 @@ class MainActivity : Activity() {
         private const val PREFERENCE_SHOW_PLAYING_QR = "show-playing-qr"
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
+        private const val RECONNECT_RETRY_DELAY_MS = 5_000L
+        private const val HUD_AUTO_FADE_DELAY_MS = 5_000L
+        private const val BACK_EXIT_INTERVAL_MS = 2_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1
         private const val PLAYBACK_ERROR_RECOVERY_REWIND_MS = 1_500L
