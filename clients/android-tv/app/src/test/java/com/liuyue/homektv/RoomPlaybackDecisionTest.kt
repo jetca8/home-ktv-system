@@ -42,6 +42,19 @@ class RoomPlaybackDecisionTest {
     }
 
     @Test
+    fun restartsCurrentTargetWhenPreparingFromStartWithNewVersion() {
+        val restarted = target(assetId = "asset-1", queueEntryId = "queue-1", sessionVersion = 2)
+
+        val decision = RoomPlaybackDecision.decide(
+            snapshot = snapshot(currentTarget = restarted, state = "preparing", sessionVersion = 2),
+            activeTarget = target(assetId = "asset-1", queueEntryId = "queue-1", sessionVersion = 1),
+            switchInFlight = false,
+        )
+
+        assertEquals(PlaybackAction.PlayNewTarget(restarted), decision)
+    }
+
+    @Test
     fun switchesVocalModeWhenServerHasPendingModeChange() {
         val current = target(vocalMode = "instrumental")
 
@@ -84,11 +97,13 @@ class RoomPlaybackDecisionTest {
     private fun snapshot(
         currentTarget: PlaybackTarget?,
         targetVocalMode: String? = currentTarget?.vocalMode,
+        state: String = "playing",
+        sessionVersion: Int = 1,
     ): RoomSnapshot {
         return RoomSnapshot(
             roomSlug = "living-room",
-            sessionVersion = 1,
-            state = "playing",
+            sessionVersion = sessionVersion,
+            state = state,
             currentTarget = currentTarget,
             switchTarget = null,
             targetVocalMode = targetVocalMode,
@@ -103,10 +118,11 @@ class RoomPlaybackDecisionTest {
         queueEntryId: String = "queue-1",
         sourceType: String = "nas",
         vocalMode: String = "instrumental",
+        sessionVersion: Int = 1,
     ): PlaybackTarget {
         return PlaybackTarget(
             roomId = "room-1",
-            sessionVersion = 1,
+            sessionVersion = sessionVersion,
             queueEntryId = queueEntryId,
             sourceType = sourceType,
             songId = "song-1",

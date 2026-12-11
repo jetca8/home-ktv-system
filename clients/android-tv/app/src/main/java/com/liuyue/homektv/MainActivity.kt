@@ -1,6 +1,7 @@
 package com.liuyue.homektv
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.view.Gravity
@@ -17,7 +19,10 @@ import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -47,6 +52,11 @@ class MainActivity : Activity() {
     private lateinit var idlePromptText: TextView
     private lateinit var idleStatusDot: View
     private lateinit var idleStatusText: TextView
+    private lateinit var idleServerHintText: TextView
+    private lateinit var topRightContainer: LinearLayout
+    private lateinit var nowPlayingOsdPanel: LinearLayout
+    private lateinit var nowPlayingSongText: TextView
+    private lateinit var nextSongText: TextView
     private lateinit var playingQrPanel: LinearLayout
     private lateinit var playingQrImage: ImageView
     private lateinit var statusBanner: LinearLayout
@@ -85,6 +95,7 @@ class MainActivity : Activity() {
             roomHandler.postDelayed(this, SNAPSHOT_POLL_INTERVAL_MS)
         }
     }
+    private val verifyTrackSelectionRunnable = Runnable { applyPendingTrackSelection() }
     private val hideStatusNoticeRunnable = Runnable { hideStatusNotice() }
 
     private var config: LaunchConfig = LaunchConfig.from(null, null, null)
@@ -100,6 +111,9 @@ class MainActivity : Activity() {
     private var switchInFlight = false
     private var lastRecoveryVersion: Int? = null
     private var selectedTrackKey: String? = null
+    private var trackSelectAttemptKey: String? = null
+    private var trackSelectAttemptCount = 0
+    private var showPlayingQrPreference = true
     private var desiredVolumePercent = DEFAULT_ROOM_VOLUME_PERCENT
     private var renderedQrPayload: String? = null
     private var renderedNoticeMessage: String? = null
@@ -116,6 +130,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         hideSystemUi()
+
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
+        showPlayingQrPreference = preferences.getBoolean(PREFERENCE_SHOW_PLAYING_QR, true)
 
         buildLayout()
         setupPlayer()
@@ -165,6 +182,14 @@ class MainActivity : Activity() {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         return when (keyCode) {
+            KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_SETTINGS,
+            KeyEvent.KEYCODE_INFO,
+            KeyEvent.KEYCODE_GUIDE -> {
+                showSettingsDialog()
+                true
+            }
+
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER -> {
                 if (::nextSampleButton.isInitialized && nextSampleButton.visibility == View.VISIBLE && nextSampleButton.isFocused) {
@@ -476,6 +501,19 @@ class MainActivity : Activity() {
             },
         )
 
+        idleServerHintText = TextView(this).apply {
+            textSize = 15f
+            setTextColor(Color.argb(200, 203, 213, 225))
+            includeFontPadding = false
+            setOnClickListener { showSettingsDialog() }
+        }
+        leftPanel.addView(
+            idleServerHintText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(18)
+            },
+        )
+
         val qrPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -506,18 +544,81 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
         )
 
+        topRightContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP or Gravity.END
+        }
+        root.addView(
+            topRightContainer,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                topMargin = dp(24)
+                rightMargin = dp(24)
+            },
+        )
+
+        nowPlayingOsdPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            background = panelBackground(
+                color = Color.argb(158, 10, 15, 28),
+                radius = dp(10).toFloat(),
+                strokeColor = Color.argb(72, 148, 163, 184),
+            )
+            visibility = View.GONE
+        }
+        topRightContainer.addView(
+            nowPlayingOsdPanel,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                rightMargin = dp(12)
+            },
+        )
+
+        nowPlayingSongText = TextView(this).apply {
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(248, 250, 252))
+            includeFontPadding = false
+            maxWidth = dp(400)
+            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
+        }
+        nowPlayingOsdPanel.addView(
+            nowPlayingSongText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT),
+        )
+
+        nextSongText = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.rgb(148, 163, 184))
+            includeFontPadding = false
+            maxWidth = dp(400)
+            ellipsize = TextUtils.TruncateAt.END
+            setSingleLine(true)
+        }
+        nowPlayingOsdPanel.addView(
+            nextSongText,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(5)
+            },
+        )
+
         playingQrPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = roundedBackground(Color.argb(235, 255, 255, 255), dp(6).toFloat())
         }
-        root.addView(
+        topRightContainer.addView(
             playingQrPanel,
-            FrameLayout.LayoutParams(dp(112), dp(112), Gravity.TOP or Gravity.END).apply {
-                topMargin = dp(24)
-                rightMargin = dp(24)
-            },
+            LinearLayout.LayoutParams(dp(112), dp(112)),
         )
 
         playingQrImage = ImageView(this).apply {
@@ -525,6 +626,98 @@ class MainActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
         playingQrPanel.addView(playingQrImage, LinearLayout.LayoutParams(dp(96), dp(96)))
+    }
+
+    private fun showSettingsDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+
+        container.addView(TextView(this).apply {
+            text = "后端 API 地址（例如 http://192.168.1.152:4000）"
+            textSize = 14f
+        })
+        val apiUrlInput = EditText(this).apply {
+            setText(config.apiBaseUrl)
+            hint = LaunchConfig.DEFAULT_API_BASE_URL
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setSelection(text.length)
+        }
+        container.addView(apiUrlInput)
+
+        container.addView(TextView(this).apply {
+            text = "电视设备名称"
+            textSize = 14f
+            setPadding(0, dp(12), 0, 0)
+        })
+        val deviceNameInput = EditText(this).apply {
+            setText(config.deviceName)
+            hint = LaunchConfig.DEFAULT_DEVICE_NAME
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+        }
+        container.addView(deviceNameInput)
+
+        val showQrCheckBox = CheckBox(this).apply {
+            text = "播放时在右上角显示扫码点歌二维码"
+            isChecked = showPlayingQrPreference
+            setPadding(0, dp(12), 0, 0)
+        }
+        container.addView(showQrCheckBox)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("HomeKTV 电视端设置")
+            .setView(container)
+            .setPositiveButton("保存并重连") { _, _ ->
+                val nextApiUrl = LaunchConfig.normalizeApiBaseUrl(apiUrlInput.text.toString())
+                    ?: LaunchConfig.DEFAULT_API_BASE_URL
+                val nextDeviceName = deviceNameInput.text.toString().trim().ifEmpty {
+                    LaunchConfig.DEFAULT_DEVICE_NAME
+                }
+                showPlayingQrPreference = showQrCheckBox.isChecked
+                getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
+                    .putString(PREFERENCE_API_BASE_URL, nextApiUrl)
+                    .putString(PREFERENCE_DEVICE_NAME, nextDeviceName)
+                    .putBoolean(PREFERENCE_SHOW_PLAYING_QR, showPlayingQrPreference)
+                    .apply()
+
+                applyLaunchConfig(
+                    LaunchConfig.from(
+                        rawApiBaseUrl = nextApiUrl,
+                        rawRoom = config.roomSlug,
+                        rawMediaUrl = null,
+                        rawDeviceId = config.deviceId,
+                        rawDeviceName = nextDeviceName,
+                    ),
+                )
+            }
+            .setNeutralButton("恢复默认") { _, _ ->
+                showPlayingQrPreference = true
+                getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE).edit()
+                    .remove(PREFERENCE_API_BASE_URL)
+                    .remove(PREFERENCE_DEVICE_NAME)
+                    .putBoolean(PREFERENCE_SHOW_PLAYING_QR, true)
+                    .apply()
+
+                applyLaunchConfig(
+                    LaunchConfig.from(
+                        rawApiBaseUrl = null,
+                        rawRoom = null,
+                        rawMediaUrl = null,
+                        rawDeviceId = config.deviceId,
+                        rawDeviceName = null,
+                    ),
+                )
+            }
+            .setNegativeButton("取消", null)
+            .create()
+
+        dialog.setOnDismissListener { hideSystemUi() }
+        dialog.show()
     }
 
     private fun buildIdleStatusPill(): LinearLayout {
@@ -656,6 +849,7 @@ class MainActivity : Activity() {
     private fun applyLaunchConfig(config: LaunchConfig) {
         this.config = config
         currentApiBaseUrl = config.apiBaseUrl
+        updateIdleServerHint()
         if (config.mediaUrl == null) {
             startRoomMode(config)
             return
@@ -676,6 +870,8 @@ class MainActivity : Activity() {
         activeTarget = null
         latestSnapshot = null
         selectedTrackKey = null
+        trackSelectAttemptKey = null
+        trackSelectAttemptCount = 0
         renderedNoticeMessage = null
         sentTelemetryKeys.clear()
         playbackErrorRecovery.clear()
@@ -692,6 +888,7 @@ class MainActivity : Activity() {
         setStatus("正在注册电视")
         progressText.text = "00:00 / --:--"
         renderRequester(null)
+        renderNowPlayingOsd(null)
         refreshAudioTrackText()
 
         playerClient?.bootstrap(
@@ -804,10 +1001,35 @@ class MainActivity : Activity() {
         val action = RoomPlaybackDecision.decide(snapshot, activeTarget, switchInFlight)
         logSnapshotDecision(snapshot, action)
         when (action) {
-            PlaybackAction.KeepPlaying -> Unit
+            PlaybackAction.KeepPlaying -> syncCurrentTargetMetadata(snapshot)
             PlaybackAction.StopPlayback -> stopActiveRoomPlayback(snapshot)
             is PlaybackAction.PlayNewTarget -> playTarget(action.target)
             PlaybackAction.SwitchVocalMode -> requestVocalSwitch()
+        }
+    }
+
+    private fun syncCurrentTargetMetadata(snapshot: RoomSnapshot) {
+        val current = activeTarget ?: return
+        val incoming = snapshot.currentTarget ?: return
+        val trackRefChanged =
+            current.vocalMode == incoming.vocalMode &&
+                incoming.selectedTrackRef != null &&
+                incoming.selectedTrackRef != current.selectedTrackRef
+
+        val updated = current.copy(
+            sessionVersion = incoming.sessionVersion,
+            currentQueueEntryPreview = incoming.currentQueueEntryPreview,
+            nextQueueEntryPreview = incoming.nextQueueEntryPreview,
+            selectedTrackRef = if (trackRefChanged) incoming.selectedTrackRef else current.selectedTrackRef,
+        )
+        activeTarget = updated
+        renderNowPlayingOsd(updated)
+
+        if (trackRefChanged) {
+            selectedTrackKey = null
+            trackSelectAttemptKey = null
+            trackSelectAttemptCount = 0
+            applyPendingTrackSelection()
         }
     }
 
@@ -843,9 +1065,12 @@ class MainActivity : Activity() {
         Log.i(TAG, "Play target: ${target.diagnosticLabel()} resume=${target.resumePositionMs}ms")
         activeTarget = target
         selectedTrackKey = null
+        trackSelectAttemptKey = null
+        trackSelectAttemptCount = 0
         currentSampleIndex = -1
         nextSampleButton.visibility = View.GONE
         renderRequester(target.currentQueueEntryPreview.requestedByName)
+        renderNowPlayingOsd(target)
         renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = true, snapshot = latestSnapshot))
         playUrl(target.playbackUrl, target = target)
         sendTelemetryOnce(
@@ -857,8 +1082,10 @@ class MainActivity : Activity() {
     }
 
     private fun playUrl(url: String, sample: DemoMediaSample? = null, target: PlaybackTarget? = null) {
+        roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
         currentMediaUrl = url
         renderRequester(target?.currentQueueEntryPreview?.requestedByName)
+        renderNowPlayingOsd(target)
         setStatus("正在打开媒体")
         progressText.text = "00:00 / --:--"
         audioTrackText.text = "正在读取音轨"
@@ -907,8 +1134,11 @@ class MainActivity : Activity() {
             "Stop room playback: state=${snapshot?.state} conflict=${snapshot?.conflict} " +
                 "active=${activeTarget?.diagnosticLabel()} pos=${currentPlaybackPositionMs()}ms",
         )
+        roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
         activeTarget = null
         selectedTrackKey = null
+        trackSelectAttemptKey = null
+        trackSelectAttemptCount = 0
         renderedNoticeMessage = null
         if (::mediaPlayer.isInitialized && mediaPlayer.hasMedia()) {
             mediaPlayer.stop()
@@ -916,6 +1146,7 @@ class MainActivity : Activity() {
         currentMediaUrl = null
         progressText.text = "00:00 / --:--"
         renderRequester(null)
+        renderNowPlayingOsd(null)
         refreshAudioTrackText()
         if (roomModeActive) {
             renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = true, snapshot = latestSnapshot))
@@ -961,10 +1192,14 @@ class MainActivity : Activity() {
             if (result.status == AudioTrackSwitchStatus.SELECTED) {
                 val nextTarget = playbackTargetFromSwitchTarget(switchTarget, previousTarget)
                 activeTarget = nextTarget
-                selectedTrackKey = nextTarget.selectedTrackRef?.stableKey(nextTarget)
+                selectedTrackKey = null
+                trackSelectAttemptKey = nextTarget.selectedTrackRef?.stableKey(nextTarget)
+                trackSelectAttemptCount = 0
                 switchInFlight = false
                 setStatus("已切换为 ${switchTarget.vocalMode.displayVocalMode()}")
                 refreshAudioTrackText()
+                roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
+                roomHandler.postDelayed(verifyTrackSelectionRunnable, TRACK_SELECT_VERIFY_DELAY_MS)
                 sendSwitchCommittedTelemetry(switchTarget)
                 fetchRoomSnapshot()
             } else {
@@ -978,6 +1213,8 @@ class MainActivity : Activity() {
         val nextTarget = playbackTargetFromSwitchTarget(switchTarget, previousTarget)
         activeTarget = nextTarget
         selectedTrackKey = null
+        trackSelectAttemptKey = null
+        trackSelectAttemptCount = 0
         playUrl(switchTarget.playbackUrl, target = nextTarget)
         switchInFlight = false
     }
@@ -1103,16 +1340,40 @@ class MainActivity : Activity() {
     private fun applyPendingTrackSelection() {
         val target = activeTarget ?: return
         val trackRef = target.selectedTrackRef ?: return
-        val key = trackRef.stableKey(target)
-        if (selectedTrackKey == key) return
+        val tracks = currentVlcAudioTracks()
+        if (tracks.isEmpty()) return
 
+        val desiredTrack = chooseAudioTrackForRef(
+            tracks = tracks.map { AudioTrackOption(id = it.id, name = it.name) },
+            trackRef = trackRef,
+        ) ?: return
+
+        val key = trackRef.stableKey(target)
+        if (mediaPlayer.audioTrack == desiredTrack.id) {
+            selectedTrackKey = key
+            trackSelectAttemptCount = 0
+            refreshAudioTrackText()
+            return
+        }
+
+        if (trackSelectAttemptKey != key) {
+            trackSelectAttemptKey = key
+            trackSelectAttemptCount = 0
+        }
+        if (trackSelectAttemptCount >= MAX_TRACK_SELECT_ATTEMPTS) {
+            return
+        }
+
+        trackSelectAttemptCount += 1
         val result = selectVlcAudioTrack(trackRef)
         if (result.status == AudioTrackSwitchStatus.SELECTED) {
-            selectedTrackKey = key
-            Log.i(TAG, "Selected audio track for ${target.assetId}: ${result.message}")
-        } else if (currentVlcAudioTracks().isNotEmpty()) {
+            Log.i(TAG, "Applied audio track attempt #$trackSelectAttemptCount for ${target.assetId}: ${result.message}")
+            roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
+            roomHandler.postDelayed(verifyTrackSelectionRunnable, TRACK_SELECT_VERIFY_DELAY_MS)
+        } else {
             Log.w(TAG, "Audio track selection failed for ${target.assetId}: ${result.message}")
         }
+        refreshAudioTrackText()
     }
 
     private fun selectVlcAudioTrack(trackRef: TrackRef?): AudioTrackSwitchResult {
@@ -1462,6 +1723,40 @@ class MainActivity : Activity() {
         }
 
         showStatusNotice(notice)
+    }
+
+    private fun updateIdleServerHint() {
+        if (!::idleServerHintText.isInitialized) return
+        idleServerHintText.text = "服务器：${config.apiBaseUrl}  ·  按遥控器【菜单】键修改"
+    }
+
+    private fun renderNowPlayingOsd(target: PlaybackTarget?) {
+        if (!::nowPlayingOsdPanel.isInitialized) return
+        if (target == null) {
+            nowPlayingOsdPanel.visibility = View.GONE
+            nowPlayingSongText.text = ""
+            nextSongText.text = ""
+            return
+        }
+
+        val currentPreview = target.currentQueueEntryPreview
+        val artistSuffix = currentPreview.artistName.trim().takeIf { it.isNotEmpty() }?.let { " - $it" }.orEmpty()
+        nowPlayingSongText.text = "正在唱 · ${currentPreview.songTitle}$artistSuffix"
+
+        val nextPreview = target.nextQueueEntryPreview
+        nextSongText.text = if (nextPreview != null) {
+            val nextArtist = nextPreview.artistName.trim().takeIf { it.isNotEmpty() }?.let { " - $it" }.orEmpty()
+            "下一首 · ${nextPreview.songTitle}$nextArtist"
+        } else {
+            "下一首 · 暂无排队"
+        }
+
+        val params = nowPlayingOsdPanel.layoutParams as? LinearLayout.LayoutParams
+        if (params != null) {
+            params.rightMargin = if (playingQrPanel.visibility == View.VISIBLE) dp(12) else 0
+            nowPlayingOsdPanel.layoutParams = params
+        }
+        nowPlayingOsdPanel.visibility = View.VISIBLE
     }
 
     private fun renderRequester(name: String?) {
@@ -2111,7 +2406,9 @@ class MainActivity : Activity() {
         idleBackgroundImage.visibility = if (state.showIdleBackground) View.VISIBLE else View.GONE
         bottomPanel.visibility = if (state.showPlaybackHud) View.VISIBLE else View.GONE
         idlePairingOverlay.visibility = if (state.showIdlePairing) View.VISIBLE else View.GONE
-        playingQrPanel.visibility = if (state.showPlayingQr) View.VISIBLE else View.GONE
+        playingQrPanel.visibility = if (state.showPlayingQr && showPlayingQrPreference) View.VISIBLE else View.GONE
+        updateIdleServerHint()
+        renderNowPlayingOsd(if (state.showPlaybackHud) activeTarget ?: latestSnapshot?.currentTarget else null)
 
         val payload = state.qrPayload
         if (payload.isNullOrBlank()) {
@@ -2133,15 +2430,34 @@ class MainActivity : Activity() {
     }
 
     private fun launchConfigFromIntent(intent: Intent): LaunchConfig {
+        val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
         val data = intent.data
+        val rawApiBaseUrl = intent.getStringExtra(EXTRA_API_BASE_URL) ?: data?.getQueryParameter(EXTRA_API_BASE_URL)
+        val rawDeviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: data?.getQueryParameter(EXTRA_DEVICE_NAME)
+
+        val normalizedIntentApi = LaunchConfig.normalizeApiBaseUrl(rawApiBaseUrl)
+        val cleanedIntentDeviceName = rawDeviceName?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedIntentApi != null || cleanedIntentDeviceName != null) {
+            preferences.edit().apply {
+                if (normalizedIntentApi != null) {
+                    putString(PREFERENCE_API_BASE_URL, normalizedIntentApi)
+                }
+                if (cleanedIntentDeviceName != null) {
+                    putString(PREFERENCE_DEVICE_NAME, cleanedIntentDeviceName)
+                }
+            }.apply()
+        }
+
         return LaunchConfig.from(
-            rawApiBaseUrl = intent.getStringExtra(EXTRA_API_BASE_URL) ?: data?.getQueryParameter(EXTRA_API_BASE_URL),
+            rawApiBaseUrl = rawApiBaseUrl,
             rawRoom = intent.getStringExtra(EXTRA_ROOM) ?: data?.getQueryParameter(EXTRA_ROOM),
             rawMediaUrl = intent.getStringExtra(EXTRA_MEDIA_URL)
                 ?: data?.getQueryParameter(EXTRA_MEDIA_URL)
                 ?: data?.asDirectMediaUrl(),
             rawDeviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: data?.getQueryParameter(EXTRA_DEVICE_ID),
-            rawDeviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: data?.getQueryParameter(EXTRA_DEVICE_NAME),
+            rawDeviceName = rawDeviceName,
+            savedApiBaseUrl = preferences.getString(PREFERENCE_API_BASE_URL, null),
+            savedDeviceName = preferences.getString(PREFERENCE_DEVICE_NAME, null),
         )
     }
 
@@ -2171,6 +2487,7 @@ class MainActivity : Activity() {
     private fun stopRoomRuntime(closeSocketOnly: Boolean = false) {
         roomHandler.removeCallbacks(heartbeatTicker)
         roomHandler.removeCallbacks(snapshotPoller)
+        roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
         realtimeSocket?.close(1000, "stop room runtime")
         realtimeSocket = null
         if (!closeSocketOnly) {
@@ -2325,11 +2642,16 @@ class MainActivity : Activity() {
         private const val EXTRA_DEVICE_NAME = "deviceName"
         private const val PREFERENCES_NAME = "homektv-tv"
         private const val PREFERENCE_DEVICE_ID = "device-id"
+        private const val PREFERENCE_API_BASE_URL = "api-base-url"
+        private const val PREFERENCE_DEVICE_NAME = "device-name"
+        private const val PREFERENCE_SHOW_PLAYING_QR = "show-playing-qr"
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
         private const val SNAPSHOT_POLL_INTERVAL_MS = 5_000L
         private const val MEDIA_REPLACEMENT_SUPPRESSION_MS = 1_200L
         private const val PLAYBACK_ERROR_RECOVERY_RETRIES = 1
         private const val PLAYBACK_ERROR_RECOVERY_REWIND_MS = 1_500L
+        private const val TRACK_SELECT_VERIFY_DELAY_MS = 350L
+        private const val MAX_TRACK_SELECT_ATTEMPTS = 5
     }
 }
 

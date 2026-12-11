@@ -8,9 +8,9 @@ data class LaunchConfig(
     val deviceName: String,
 ) {
     companion object {
-        private const val DEFAULT_API_BASE_URL = "https://ktv-api.shaolongfei.com"
+        const val DEFAULT_API_BASE_URL = "http://192.168.1.152:4000"
         private const val DEFAULT_ROOM_SLUG = "living-room"
-        private const val DEFAULT_DEVICE_NAME = "HomeKTV Android TV"
+        const val DEFAULT_DEVICE_NAME = "HomeKTV Android TV"
 
         fun from(
             rawApiBaseUrl: String?,
@@ -18,14 +18,33 @@ data class LaunchConfig(
             rawMediaUrl: String?,
             rawDeviceId: String? = null,
             rawDeviceName: String? = null,
+            savedApiBaseUrl: String? = null,
+            savedDeviceName: String? = null,
         ): LaunchConfig {
             return LaunchConfig(
-                apiBaseUrl = rawApiBaseUrl.cleanUrl() ?: DEFAULT_API_BASE_URL,
+                apiBaseUrl = normalizeApiBaseUrl(rawApiBaseUrl)
+                    ?: normalizeApiBaseUrl(savedApiBaseUrl)
+                    ?: DEFAULT_API_BASE_URL,
                 roomSlug = DEFAULT_ROOM_SLUG,
                 mediaUrl = rawMediaUrl.cleanUrl(),
                 deviceId = rawDeviceId.cleanValue(),
-                deviceName = rawDeviceName.cleanValue() ?: DEFAULT_DEVICE_NAME,
+                deviceName = rawDeviceName.cleanValue()
+                    ?: savedDeviceName.cleanValue()
+                    ?: DEFAULT_DEVICE_NAME,
             )
+        }
+
+        fun normalizeApiBaseUrl(raw: String?): String? {
+            val cleaned = raw.cleanValue() ?: return null
+            val withScheme = if (
+                cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("https://", ignoreCase = true)
+            ) {
+                cleaned
+            } else {
+                "http://$cleaned"
+            }
+            return withScheme.trimEnd('/')
         }
 
         private fun String?.cleanValue(): String? {
