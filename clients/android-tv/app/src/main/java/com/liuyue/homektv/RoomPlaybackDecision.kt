@@ -27,6 +27,15 @@ object RoomPlaybackDecision {
             return PlaybackAction.PlayNewTarget(currentTarget)
         }
 
+        if (
+            !switchInFlight &&
+            snapshot.state == "preparing" &&
+            currentTarget.resumePositionMs == 0L &&
+            currentTarget.sessionVersion > activeTarget.sessionVersion
+        ) {
+            return PlaybackAction.PlayNewTarget(currentTarget)
+        }
+
         val targetVocalMode = snapshot.targetVocalMode
         if (targetVocalMode != null && activeTarget.vocalMode == targetVocalMode) {
             return PlaybackAction.KeepPlaying
