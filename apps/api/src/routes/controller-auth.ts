@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import {
+  familyLoginControllerUser,
+  listFamilyMemberProfiles,
   loginControllerUser,
   logoutControllerUser,
   registerControllerUser,
@@ -25,11 +27,35 @@ interface LoginBody {
   password?: string;
 }
 
+interface FamilyLoginBody {
+  profileId?: string;
+  displayName?: string;
+}
+
 interface ProfileBody {
   displayName?: string;
 }
 
 export async function registerControllerAuthRoutes(server: FastifyInstance, dependencies: ControllerAuthRouteDependencies): Promise<void> {
+  server.get("/controller/auth/family-profiles", async (_request, reply) => {
+    await reply.send({ profiles: listFamilyMemberProfiles() });
+  });
+
+  server.post<{ Body: FamilyLoginBody }>("/controller/auth/family-login", async (request, reply) => {
+    try {
+      const result = await familyLoginControllerUser({
+        profileId: request.body?.profileId,
+        displayName: request.body?.displayName,
+        cookieHeader: request.headers.cookie,
+        repository: dependencies.controllerAuth
+      });
+      reply.header("Set-Cookie", serializeControllerAuthCookie(result.token));
+      await reply.send({ user: publicUser(result.user) });
+    } catch (error) {
+      await sendAuthError(reply, error);
+    }
+  });
+
   server.post<{ Body: RegisterBody }>("/controller/auth/register", async (request, reply) => {
     try {
       const result = await registerControllerUser({

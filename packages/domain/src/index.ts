@@ -47,7 +47,9 @@ export type ControlCommandType =
   | "promote-queue-entry"
   | "shuffle-queue"
   | "skip-current"
+  | "restart-current"
   | "switch-vocal-mode"
+  | "set-default-vocal-mode"
   | "set-volume"
   | "player-ended";
 export type ControlCommandResultStatus = "accepted" | "duplicate" | "conflict" | "rejected";
@@ -701,6 +703,7 @@ export interface PlaybackSession {
   nextQueueEntryId: QueueEntryId | null;
   activeAssetId: AssetId | null;
   targetVocalMode: VocalMode;
+  defaultVocalMode?: Extract<VocalMode, "original" | "instrumental">;
   playerState: PlayerState;
   playerPositionMs: number;
   volumePercent?: number;

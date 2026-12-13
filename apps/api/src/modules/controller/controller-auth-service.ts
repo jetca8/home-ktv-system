@@ -3,15 +3,109 @@ import type { ControllerUser } from "@home-ktv/domain";
 import type { ControllerAuthRepository } from "./repositories/controller-auth-repository.js";
 
 export const CONTROLLER_AUTH_COOKIE = "ktv_controller_auth";
-export const CONTROLLER_AUTH_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+export const CONTROLLER_AUTH_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 
 const passwordHashIterations = 120_000;
 const passwordHashKeyLength = 32;
 const passwordHashDigest = "sha256";
 
+export interface FamilyMemberProfile {
+  id: string;
+  role: string;
+  displayName: string;
+  avatar: string;
+  accent: string;
+}
+
+interface InternalFamilyMemberProfile extends FamilyMemberProfile {
+  syntheticPhone: string;
+  aliases: readonly string[];
+}
+
+const FAMILY_MEMBER_PROFILES: readonly InternalFamilyMemberProfile[] = [
+  {
+    id: "jet",
+    role: "爸爸",
+    displayName: "Jet",
+    avatar: "👨",
+    accent: "#38bdf8",
+    syntheticPhone: "10000000001",
+    aliases: ["jet", "爸爸", "爸爸/jet", "dad"]
+  },
+  {
+    id: "mandy",
+    role: "妈妈",
+    displayName: "Mandy",
+    avatar: "👩",
+    accent: "#f472b6",
+    syntheticPhone: "10000000002",
+    aliases: ["mandy", "妈妈", "妈妈/mandy", "mom"]
+  },
+  {
+    id: "sarah",
+    role: "宝贝",
+    displayName: "Sarah",
+    avatar: "👧",
+    accent: "#facc15",
+    syntheticPhone: "10000000003",
+    aliases: ["sarah", "宝贝", "宝贝/sarah"]
+  },
+  {
+    id: "guest",
+    role: "客人",
+    displayName: "客人",
+    avatar: "🎤",
+    accent: "#34d399",
+    syntheticPhone: "10000000004",
+    aliases: ["guest", "客人"]
+  }
+];
+
 export interface AuthResult {
   user: ControllerUser;
   token: string;
+}
+
+export function listFamilyMemberProfiles(): FamilyMemberProfile[] {
+  return FAMILY_MEMBER_PROFILES.map(({ id, role, displayName, avatar, accent }) => ({
+    id,
+    role,
+    displayName,
+    avatar,
+    accent
+  }));
+}
+
+export async function familyLoginControllerUser(input: {
+  profileId?: unknown;
+  displayName?: unknown;
+  cookieHeader?: string | undefined;
+  repository: ControllerAuthRepository;
+  now?: Date | undefined;
+}): Promise<AuthResult> {
+  const now = input.now ?? new Date();
+  const resolved = resolveFamilyIdentity(input.profileId, input.displayName);
+
+  const previousToken = parseControllerAuthCookie(input.cookieHeader);
+  if (previousToken) {
+    await input.repository.revokeSession({ tokenHash: hashToken(previousToken), now });
+  }
+
+  let user: ControllerUser | null = null;
+  const existing = await input.repository.findUserByPhone(resolved.phone);
+  if (existing) {
+    const { passwordHash: _passwordHash, ...publicExisting } = existing;
+    user = publicExisting;
+  } else {
+    user = await input.repository.createUser({
+      phone: resolved.phone,
+      displayName: resolved.displayName,
+      passwordHash: hashPassword(randomBytes(24).toString("base64url")),
+      now
+    });
+  }
+
+  return createControllerAuthSession({ user, repository: input.repository, now });
 }
 
 export async function registerControllerUser(input: {
@@ -129,6 +223,32 @@ export function serializeControllerAuthClearCookie(): string {
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
+}
+
+function resolveFamilyIdentity(profileId: unknown, rawDisplayName: unknown): { phone: string; displayName: string } {
+  if (typeof profileId === "string" && profileId.trim().length > 0) {
+    const normalizedId = profileId.trim().toLowerCase();
+    const matched = FAMILY_MEMBER_PROFILES.find((item) => item.id === normalizedId);
+    if (matched) {
+      return { phone: matched.syntheticPhone, displayName: matched.displayName };
+    }
+  }
+
+  const displayName = normalizeDisplayName(rawDisplayName);
+  const lowered = displayName.toLowerCase();
+  const matchedByAlias = FAMILY_MEMBER_PROFILES.find(
+    (item) => item.id === lowered || item.aliases.includes(lowered)
+  );
+  if (matchedByAlias) {
+    return { phone: matchedByAlias.syntheticPhone, displayName: matchedByAlias.displayName };
+  }
+
+  const hexPrefix = createHash("sha256").update(lowered).digest("hex").slice(0, 11);
+  const numericSuffix = String(Number.parseInt(hexPrefix, 16)).padStart(14, "0");
+  return {
+    phone: `19${numericSuffix}`,
+    displayName
+  };
 }
 
 function createControllerAuthSession(input: {

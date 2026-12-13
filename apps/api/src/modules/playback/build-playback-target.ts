@@ -126,10 +126,20 @@ function sourceRefFromQueueEntry(queueEntry: QueueEntry): MediaSourceRef {
 }
 
 function effectiveVocalModeForPlayableMedia(asset: PlayableMediaAsset, queueEntry: QueueEntry): VocalMode {
-  if (asset.playbackProfile.kind === "single_file_audio_tracks") {
-    return queueEntry.playbackOptions.preferredVocalMode ?? "instrumental";
+  const preferred = queueEntry.playbackOptions.preferredVocalMode ?? "instrumental";
+  if (preferred === "original" && asset.trackRoles.original) {
+    return "original";
   }
-  return queueEntry.playbackOptions.preferredVocalMode ?? "instrumental";
+  if (preferred === "instrumental" && asset.trackRoles.instrumental) {
+    return "instrumental";
+  }
+  if (asset.trackRoles.instrumental) {
+    return "instrumental";
+  }
+  if (asset.trackRoles.original) {
+    return "original";
+  }
+  return preferred;
 }
 
 function selectedTrackRefForPlayableMedia(asset: PlayableMediaAsset, vocalMode: VocalMode): TrackRef | null {

@@ -71,6 +71,7 @@ export async function buildRoomSnapshot(input: BuildRoomSnapshotInput): Promise<
     currentTarget,
     switchTarget,
     targetVocalMode: session?.targetVocalMode ?? currentTarget?.vocalMode ?? null,
+    defaultVocalMode: session?.defaultVocalMode ?? "instrumental",
     conflict: null,
     notice: input.notice ?? noticeFromPlayerState(session?.playerState ?? "idle"),
     generatedAt: now.toISOString()

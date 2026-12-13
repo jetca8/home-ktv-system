@@ -9,6 +9,8 @@ import type {
 import { DEFAULT_ROOM_VOLUME_PERCENT } from "@home-ktv/player-contracts";
 import type { QueryExecutor } from "../../../db/query-executor.js";
 
+export type RoomDefaultVocalMode = Extract<VocalMode, "original" | "instrumental">;
+
 export interface StartQueueEntryInput {
   roomId: RoomId;
   queueEntryId: QueueEntryId;
@@ -30,6 +32,11 @@ export interface RequestSwitchTargetInput {
   playerPositionMs?: number;
 }
 
+export interface SetDefaultVocalModeInput {
+  roomId: RoomId;
+  defaultVocalMode: RoomDefaultVocalMode;
+}
+
 export interface SetVolumeInput {
   roomId: RoomId;
   volumePercent: number;
@@ -40,6 +47,7 @@ export interface PlaybackSessionRepository {
   startQueueEntry(input: StartQueueEntryInput): Promise<PlaybackSession | null>;
   setIdle(roomId: RoomId): Promise<PlaybackSession | null>;
   requestSwitchTarget(input: RequestSwitchTargetInput): Promise<PlaybackSession | null>;
+  setDefaultVocalMode?(input: SetDefaultVocalModeInput): Promise<PlaybackSession | null>;
   setVolume?(input: SetVolumeInput): Promise<PlaybackSession | null>;
   bumpVersion?(roomId: RoomId): Promise<PlaybackSession | null>;
 }
@@ -64,6 +72,7 @@ interface PlaybackSessionRowWithVolume {
   room_id: string;
   current_queue_entry_id: string | null;
   target_vocal_mode: string;
+  default_vocal_mode?: string | null;
   player_state: string;
   player_position_ms: number;
   next_queue_entry_id: string | null;
@@ -73,6 +82,10 @@ interface PlaybackSessionRowWithVolume {
   updated_at: Date;
 }
 
+function normalizeDefaultVocalMode(value: string | null | undefined): RoomDefaultVocalMode {
+  return value === "original" ? "original" : "instrumental";
+}
+
 function mapPlaybackSessionRow(row: PlaybackSessionRowWithVolume): PlaybackSession {
   return {
     roomId: row.room_id as RoomId,
@@ -80,6 +93,7 @@ function mapPlaybackSessionRow(row: PlaybackSessionRowWithVolume): PlaybackSessi
     nextQueueEntryId: row.next_queue_entry_id as QueueEntryId | null,
     activeAssetId: null,
     targetVocalMode: row.target_vocal_mode as VocalMode,
+    defaultVocalMode: normalizeDefaultVocalMode(row.default_vocal_mode),
     playerState: row.player_state as PlayerState,
     playerPositionMs: row.player_position_ms,
     volumePercent: row.volume_percent ?? DEFAULT_ROOM_VOLUME_PERCENT,
@@ -95,11 +109,11 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
   async findByRoomId(roomId: RoomId): Promise<PlaybackSession | null> {
     const result = await this.db.query<PlaybackSessionRowWithVolume>(
       `SELECT id AS room_id, current_queue_entry_id, target_vocal_mode,
-              player_state, player_position_ms, next_queue_entry_id, version,
-              volume_percent, media_started_at, updated_at
+              default_vocal_mode, player_state, player_position_ms,
+              next_queue_entry_id, version, volume_percent, media_started_at, updated_at
        FROM (
          SELECT id, current_queue_entry_id, target_vocal_mode,
-                player_state, player_position_ms, next_queue_entry_id,
+                default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                 playback_version AS version, volume_percent, media_started_at,
                 playback_updated_at AS updated_at
          FROM rooms
@@ -129,7 +143,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
            playback_updated_at = now()
        WHERE id = $1
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [
@@ -159,7 +173,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
            playback_updated_at = now()
        WHERE id = $1
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [roomId]
@@ -178,10 +192,28 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
            playback_updated_at = now()
        WHERE id = $1
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [input.roomId, input.targetVocalMode, input.playerPositionMs ?? null]
+    );
+
+    const row = result.rows[0];
+    return row ? mapPlaybackSessionRow(row) : null;
+  }
+
+  async setDefaultVocalMode(input: SetDefaultVocalModeInput): Promise<PlaybackSession | null> {
+    const result = await this.db.query<PlaybackSessionRowWithVolume>(
+      `UPDATE rooms
+       SET default_vocal_mode = $2,
+           playback_version = playback_version + 1,
+           playback_updated_at = now()
+       WHERE id = $1
+       RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
+                 playback_version AS version, volume_percent, media_started_at,
+                 playback_updated_at AS updated_at`,
+      [input.roomId, input.defaultVocalMode]
     );
 
     const row = result.rows[0];
@@ -196,7 +228,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
            playback_updated_at = now()
        WHERE id = $1
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [input.roomId, input.volumePercent]
@@ -213,7 +245,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
            playback_updated_at = now()
        WHERE id = $1
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [roomId]
@@ -232,7 +264,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
        WHERE id = $1
          AND ($4::text IS NULL OR current_queue_entry_id = $4)
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [input.roomId, input.playerPositionMs, input.playerState ?? null, input.currentQueueEntryId]
@@ -257,7 +289,7 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
        WHERE id = $1
          AND current_queue_entry_id = $2
        RETURNING id AS room_id, current_queue_entry_id, target_vocal_mode,
-                 player_state, player_position_ms, next_queue_entry_id,
+                 default_vocal_mode, player_state, player_position_ms, next_queue_entry_id,
                  playback_version AS version, volume_percent, media_started_at,
                  playback_updated_at AS updated_at`,
       [

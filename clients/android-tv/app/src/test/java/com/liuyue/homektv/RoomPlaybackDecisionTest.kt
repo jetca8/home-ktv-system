@@ -42,11 +42,11 @@ class RoomPlaybackDecisionTest {
     }
 
     @Test
-    fun restartsCurrentTargetWhenPreparingFromStartWithNewVersion() {
+    fun restartsCurrentTargetWhenLoadingFromStartWithNewVersion() {
         val restarted = target(assetId = "asset-1", queueEntryId = "queue-1", sessionVersion = 2)
 
         val decision = RoomPlaybackDecision.decide(
-            snapshot = snapshot(currentTarget = restarted, state = "preparing", sessionVersion = 2),
+            snapshot = snapshot(currentTarget = restarted, state = "loading", sessionVersion = 2),
             activeTarget = target(assetId = "asset-1", queueEntryId = "queue-1", sessionVersion = 1),
             switchInFlight = false,
         )

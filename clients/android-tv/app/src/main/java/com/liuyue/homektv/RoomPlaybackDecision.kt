@@ -29,7 +29,7 @@ object RoomPlaybackDecision {
 
         if (
             !switchInFlight &&
-            snapshot.state == "preparing" &&
+            (snapshot.state == "loading" || snapshot.state == "preparing") &&
             currentTarget.resumePositionMs == 0L &&
             currentTarget.sessionVersion > activeTarget.sessionVersion
         ) {

@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feat/android-tv
+      - feat/my-ktv
     paths:
       - "clients/android-tv/**"
       - ".github/workflows/build-android-tv-apk.yml"

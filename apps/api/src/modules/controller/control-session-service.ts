@@ -4,7 +4,7 @@ import type { ControlSessionRepository } from "./repositories/control-session-re
 import type { RoomPairingTokenRepository } from "../rooms/repositories/pairing-token-repository.js";
 import { verifyPairingToken } from "../rooms/pairing-token-service.js";
 
-export const CONTROL_SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
+export const CONTROL_SESSION_IDLE_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 export const CONTROL_SESSION_COOKIE = "ktv_control_session";
 
 export interface CreateControlSessionInput {
@@ -123,7 +123,7 @@ export async function touchControlSession(input: TouchControlSessionInput): Prom
 }
 
 export function serializeControlSessionCookie(input: SerializeControlSessionCookieInput): string {
-  return `${CONTROL_SESSION_COOKIE}=${input.session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=7200`;
+  return `${CONTROL_SESSION_COOKIE}=${input.session.id}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(CONTROL_SESSION_IDLE_TTL_MS / 1000)}`;
 }
 
 export function toControlSessionInfo(input: { session: ControlSession; roomSlug: string }): ControlSessionInfo {

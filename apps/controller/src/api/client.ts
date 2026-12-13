@@ -13,6 +13,18 @@ export interface ControllerUser {
   displayName: string;
 }
 
+export interface FamilyMemberProfile {
+  id: string;
+  role: string;
+  displayName: string;
+  avatar: string;
+  accent: string;
+}
+
+export interface FamilyProfilesResponse {
+  profiles: FamilyMemberProfile[];
+}
+
 export interface ControllerAuthResponse {
   user: ControllerUser;
 }
@@ -100,6 +112,20 @@ export async function createControlSession(input: {
 
 export async function getCurrentControllerUser(): Promise<ControllerAuthResponse> {
   return fetchController<ControllerAuthResponse>("/controller/auth/me");
+}
+
+export async function fetchFamilyProfiles(): Promise<FamilyProfilesResponse> {
+  return fetchController<FamilyProfilesResponse>("/controller/auth/family-profiles");
+}
+
+export async function familyLoginControllerUser(input: {
+  profileId?: string;
+  displayName?: string;
+}): Promise<ControllerAuthResponse> {
+  return fetchController<ControllerAuthResponse>("/controller/auth/family-login", {
+    method: "POST",
+    body: JSON.stringify(input)
+  });
 }
 
 export async function loginControllerUser(input: { phone: string; password: string }): Promise<ControllerAuthResponse> {
@@ -233,9 +259,21 @@ export async function skipCurrent(input: CommandBaseInput & { confirmSkip: boole
   return sendCommand(input, "skip-current", { confirmSkip: input.confirmSkip });
 }
 
+export async function restartCurrent(input: CommandBaseInput) {
+  return sendCommand(input, "restart-current", {});
+}
+
 export async function switchVocalMode(input: CommandBaseInput & { playbackPositionMs?: number }) {
   return sendCommand(input, "switch-vocal-mode", {
     playbackPositionMs: input.playbackPositionMs
+  });
+}
+
+export async function setDefaultVocalMode(
+  input: CommandBaseInput & { defaultVocalMode: "original" | "instrumental" }
+) {
+  return sendCommand(input, "set-default-vocal-mode", {
+    defaultVocalMode: input.defaultVocalMode
   });
 }
 
