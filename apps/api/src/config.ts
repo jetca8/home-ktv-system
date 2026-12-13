@@ -1,6 +1,6 @@
 import { parseMediaPathMappings, type MediaPathMapping } from "./modules/assets/media-path-mapping.js";
-
 export interface ApiConfig {
+  adminPin?: string;
   corsAllowedOrigins: readonly string[];
   databaseUrl: string;
   controllerBaseUrl?: string;
@@ -10,6 +10,7 @@ export interface ApiConfig {
   onlineProviderIds: readonly string[];
   onlineProviderKillSwitchIds: readonly string[];
   publicBaseUrl: string;
+  recycleBinDir?: string;
   roomSlug: string;
   port: number;
   host: string;
@@ -59,6 +60,7 @@ function readList(value: string | undefined): string[] {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   return {
+    adminPin: readString(env.ADMIN_PIN),
     corsAllowedOrigins: readList(env.CORS_ALLOWED_ORIGINS),
     databaseUrl: readString(env.DATABASE_URL),
     controllerBaseUrl: readString(env.CONTROLLER_BASE_URL),
@@ -68,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     onlineProviderIds: readList(env.ONLINE_PROVIDER_IDS),
     onlineProviderKillSwitchIds: readList(env.ONLINE_PROVIDER_KILL_SWITCH_IDS),
     publicBaseUrl: readString(env.PUBLIC_BASE_URL),
+    recycleBinDir: readString(env.RECYCLE_BIN_DIR),
     roomSlug: readString(env.TV_ROOM_SLUG) || DEFAULT_ROOM_SLUG,
     port: readPort(env.PORT),
     host: readString(env.HOST) || DEFAULT_HOST,
@@ -78,10 +81,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 export function normalizeApiConfig(config: ApiConfigInput): ApiConfig {
   return {
     ...config,
+    adminPin: config.adminPin ?? "",
     mediaPathMappings: config.mediaPathMappings ?? [],
     onlineDemoReadyAssetId: config.onlineDemoReadyAssetId ?? "",
     onlineProviderIds: config.onlineProviderIds ?? [],
     onlineProviderKillSwitchIds: config.onlineProviderKillSwitchIds ?? [],
+    recycleBinDir: config.recycleBinDir ?? "",
     scanIntervalMinutes: config.scanIntervalMinutes ?? DEFAULT_SCAN_INTERVAL_MINUTES
   };
 }

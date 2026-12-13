@@ -21,20 +21,44 @@ import type { MediaPathMapping } from "../assets/media-path-mapping.js";
 import { normalizeSearchText } from "../catalog/search-normalization.js";
 import { buildNasSample } from "./ktv-index-diagnostics.js";
 
+export type KtvSongSortMode = "default" | "hot" | "year";
+
 export interface SearchKtvIndexedSongsInput {
   query: string;
-  limit?: number;
-  shuffle?: boolean;
-  versionsPerSong?: number;
-  queuedIndexedAssetIds?: readonly string[];
-  unreadableIndexedAssetIds?: readonly string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  shuffle?: boolean | undefined;
+  language?: string | undefined;
+  decade?: string | undefined;
+  chorusOnly?: boolean | undefined;
+  ktvOnly?: boolean | undefined;
+  sort?: KtvSongSortMode | undefined;
+  versionsPerSong?: number | undefined;
+  queuedIndexedAssetIds?: readonly string[] | undefined;
+  unreadableIndexedAssetIds?: readonly string[] | undefined;
 }
 
 export interface KtvIndexDiscoveryArtistSummary {
   artistId: string;
   artistName: string;
+  pinyinInitial?: string;
+  pinyinShort?: string;
   songCount: number;
   playCount: number;
+}
+
+export interface ListKtvArtistsInput {
+  initial?: string | undefined;
+  query?: string | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+}
+
+export interface ListKtvHotSongsInput {
+  limit?: number;
+  offset?: number;
+  queuedIndexedAssetIds?: readonly string[];
+  unreadableIndexedAssetIds?: readonly string[];
 }
 
 export interface KtvIndexDiscoveryGenreSummary {
@@ -45,6 +69,7 @@ export interface KtvIndexDiscoveryGenreSummary {
 
 export interface ListKtvIndexedSongsByArtistInput {
   artistId: string;
+  sort?: KtvSongSortMode;
   limit?: number;
   offset?: number;
   queuedIndexedAssetIds?: readonly string[];
@@ -74,6 +99,8 @@ export interface GetAdminDashboardInput {
 export interface KtvIndexReadRepository {
   searchIndexedSongs(input: SearchKtvIndexedSongsInput): Promise<SongSearchIndexedResult[]>;
   listDiscoveryArtists?(): Promise<KtvIndexDiscoveryArtistSummary[]>;
+  listArtists?(input?: ListKtvArtistsInput): Promise<KtvIndexDiscoveryArtistSummary[]>;
+  listHotSongs?(input?: ListKtvHotSongsInput): Promise<SongSearchIndexedResult[]>;
   listDiscoveryGenres?(): Promise<KtvIndexDiscoveryGenreSummary[]>;
   listIndexedSongsByArtist?(input: ListKtvIndexedSongsByArtistInput): Promise<SongSearchIndexedResult[]>;
   listIndexedSongsByGenre?(input: ListKtvIndexedSongsByGenreInput): Promise<SongSearchIndexedResult[]>;
@@ -89,10 +116,30 @@ type KtvTableName = KtvIndexTableAvailability["tableName"];
 
 const ktvTableNames = ["ktv_songs"] as const satisfies readonly KtvTableName[];
 
+interface KtvArtistDirectoryRow {
+  artist_id: string;
+  artist_name: string;
+  pinyin_initial: string;
+  pinyin_short: string;
+  song_count: number | string;
+  play_count: number | string;
+}
+
 interface IndexedSearchRow {
   song_id: string;
   title: string;
   primary_artist_name: string;
+  display_artists?: string | null;
+  artist_names?: string[] | null;
+  language?: string | null;
+  decade?: string | null;
+  release_year?: number | string | null;
+  is_chorus?: number | string | null;
+  version_type?: string | null;
+  resolution_label?: string | null;
+  video_codec?: string | null;
+  audio_tracks_count?: number | string | null;
+  request_count?: number | string | null;
   style_tags: string[] | null;
   match_reason: SongSearchMatchReason | "style";
   score: number | string;
@@ -283,6 +330,39 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
     });
   }
 
+  // async listDiscoveryArtists(): Promise<KtvIndexDiscoveryArtistSummary[]> {
+  //   const result = await this.db.query<DiscoveryArtistSummaryRow>(
+  //     `WITH song_artists AS (
+  //        SELECT s.id AS song_id,
+  //               s.request_count,
+  //               artist.artist_name
+  //        FROM ktv_songs s
+  //        CROSS JOIN LATERAL unnest(
+  //          CASE
+  //            WHEN cardinality(s.artist_names) > 0 THEN s.artist_names
+  //            ELSE ARRAY[s.primary_artist_name]::text[]
+  //          END
+  //        ) AS artist(artist_name)
+  //        WHERE s.missing_at IS NULL
+  //      )
+  //      SELECT artist_name AS artist_id,
+  //             artist_name,
+  //             count(DISTINCT song_id)::int AS song_count,
+  //             coalesce(sum(request_count), 0)::int AS play_count
+  //      FROM song_artists
+  //      WHERE length(trim(artist_name)) > 0
+  //      GROUP BY artist_name
+  //      ORDER BY song_count DESC, play_count DESC, artist_name ASC`
+  //   );
+
+  //   return result.rows.map((row) => ({
+  //     artistId: row.artist_id,
+  //     artistName: row.artist_name,
+  //     songCount: toNumber(row.song_count),
+  //     playCount: toNumber(row.play_count)
+  //   }));
+  // }
+
   async listDiscoveryArtists(): Promise<KtvIndexDiscoveryArtistSummary[]> {
     const result = await this.db.query<DiscoveryArtistSummaryRow>(
       `WITH song_artists AS (
@@ -305,7 +385,8 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
        FROM song_artists
        WHERE length(trim(artist_name)) > 0
        GROUP BY artist_name
-       ORDER BY song_count DESC, play_count DESC, artist_name ASC`
+       ORDER BY song_count DESC, play_count DESC, artist_name ASC
+       LIMIT 60`
     );
 
     return result.rows.map((row) => ({
@@ -314,6 +395,104 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
       songCount: toNumber(row.song_count),
       playCount: toNumber(row.play_count)
     }));
+  }
+
+  async listArtists(input: ListKtvArtistsInput = {}): Promise<KtvIndexDiscoveryArtistSummary[]> {
+    const limit = discoverySongPageLimit(input.limit);
+    const offset = discoverySongPageOffset(input.offset);
+    const initial = String(input.initial ?? "").trim().toUpperCase();
+    const rawQuery = String(input.query ?? "").trim();
+    const normalizedQuery = normalizeSearchText(rawQuery);
+
+    const values: unknown[] = [];
+    const conditions: string[] = ["a.song_count > 0"];
+
+    if (initial && initial !== "ALL") {
+      values.push(initial);
+      conditions.push(`a.pinyin_initial = $${values.length}`);
+    }
+
+    if (normalizedQuery) {
+      values.push(`${normalizedQuery}%`);
+      const prefixParam = `$${values.length}`;
+      values.push(`%${normalizedQuery}%`);
+      const likeParam = `$${values.length}`;
+      values.push(`%${rawQuery}%`);
+      const rawLikeParam = `$${values.length}`;
+      conditions.push(
+        `(a.normalized_name LIKE ${likeParam} OR a.name ILIKE ${rawLikeParam} OR lower(a.pinyin_short) LIKE ${prefixParam} OR lower(a.pinyin_short) LIKE ${likeParam})`
+      );
+    }
+
+    values.push(limit);
+    const limitParam = `$${values.length}`;
+    values.push(offset);
+    const offsetParam = `$${values.length}`;
+
+    const result = await this.db.query<KtvArtistDirectoryRow>(
+      `SELECT a.name AS artist_id,
+              a.name AS artist_name,
+              a.pinyin_initial,
+              a.pinyin_short,
+              a.song_count,
+              0::int AS play_count
+       FROM ktv_artists a
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY a.song_count DESC, a.name ASC
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      values
+    );
+
+    return result.rows.map((row) => ({
+      artistId: row.artist_id,
+      artistName: row.artist_name,
+      pinyinInitial: row.pinyin_initial,
+      pinyinShort: row.pinyin_short,
+      songCount: toNumber(row.song_count),
+      playCount: toNumber(row.play_count)
+    }));
+  }
+
+  async listHotSongs(input: ListKtvHotSongsInput = {}): Promise<SongSearchIndexedResult[]> {
+    const limit = Math.min(100, Math.max(1, Math.trunc(input.limit ?? 50)));
+    const offset = discoverySongPageOffset(input.offset);
+    const result = await this.db.query<IndexedSearchRow>(
+      `SELECT s.id AS song_id,
+              s.title,
+              s.primary_artist_name,
+              s.display_artists,
+              s.artist_names,
+              s.language,
+              s.decade,
+              s.release_year,
+              s.is_chorus,
+              s.version_type,
+              s.resolution_label,
+              s.video_codec,
+              s.audio_tracks_count,
+              s.request_count,
+              s.style_tags,
+              'default'::text AS match_reason,
+              s.request_count AS score,
+              s.id AS asset_id,
+              s.file_name,
+              s.file_path,
+              s.extension,
+              s.size_bytes,
+              s.parse_confidence,
+              s.technical_metadata,
+              s.missing_at
+       FROM ktv_songs s
+       WHERE s.missing_at IS NULL
+       ORDER BY s.request_count DESC, s.last_requested_at DESC NULLS LAST, s.quality_score DESC, s.title ASC
+       LIMIT $1 OFFSET $2`,
+      [limit, offset]
+    );
+
+    return mapIndexedSearchRows(result.rows, {
+      queuedIndexedAssetIds: input.queuedIndexedAssetIds ?? [],
+      unreadableIndexedAssetIds: input.unreadableIndexedAssetIds ?? []
+    });
   }
 
   async listDiscoveryGenres(): Promise<KtvIndexDiscoveryGenreSummary[]> {
@@ -562,19 +741,209 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
     };
   }
 
+  // private async queryIndexedRows(input: SearchKtvIndexedSongsInput): Promise<IndexedSearchRow[]> {
+  //   const normalizedQuery = normalizeSearchText(input.query);
+  //   const likeQuery = `%${normalizedQuery}%`;
+  //   const tagQuery = `%${input.query.trim()}%`;
+  //   const limit = Math.min(500, Math.max(1, input.limit ?? 20));
+  //   const matchedSongOrder = input.shuffle
+  //     ? "random(), score DESC, title ASC, primary_artist_name ASC"
+  //     : "score DESC, title ASC, primary_artist_name ASC";
+
+  //   const result = await this.db.query<IndexedSearchRow>(
+  //     `SELECT s.id AS song_id,
+  //             s.title,
+  //             s.primary_artist_name,
+  //             s.style_tags,
+  //             CASE
+  //               WHEN $1 = '' THEN 1
+  //               WHEN s.normalized_title = $1 THEN 100
+  //               WHEN s.normalized_primary_artist_name = $1 THEN 90
+  //               WHEN EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 85
+  //               WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 70
+  //               WHEN s.normalized_primary_artist_name LIKE $2
+  //                 OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 60
+  //               WHEN s.title_pinyin LIKE $2 THEN 50
+  //               WHEN s.title_initials LIKE $2 THEN 45
+  //               WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 35
+  //               ELSE 0
+  //             END AS score,
+  //             CASE
+  //               WHEN $1 = '' THEN 'default'
+  //               WHEN s.normalized_title = $1 THEN 'title'
+  //               WHEN s.normalized_primary_artist_name = $1
+  //                 OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 'artist'
+  //               WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 'normalized_title'
+  //               WHEN s.normalized_primary_artist_name LIKE $2
+  //                 OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 'artist'
+  //               WHEN s.title_pinyin LIKE $2 THEN 'pinyin'
+  //               WHEN s.title_initials LIKE $2 THEN 'initials'
+  //               WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 'style'
+  //               ELSE 'default'
+  //             END AS match_reason,
+  //             s.id AS asset_id,
+  //             s.file_name,
+  //             s.file_path,
+  //             s.extension,
+  //             s.size_bytes,
+  //             s.parse_confidence,
+  //             s.technical_metadata,
+  //             s.missing_at
+  //      FROM ktv_songs s
+  //      WHERE s.missing_at IS NULL
+  //        AND (
+  //          $1 = ''
+  //          OR s.normalized_title = $1
+  //          OR s.normalized_title LIKE $2
+  //          OR similarity(s.normalized_title, $1) > 0.25
+  //          OR s.title_pinyin LIKE $2
+  //          OR s.title_initials LIKE $2
+  //          OR s.normalized_primary_artist_name LIKE $2
+  //          OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3)
+  //          OR EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3)
+  //        )
+  //      ORDER BY ${matchedSongOrder}
+  //      LIMIT $4`,
+  //     [normalizedQuery, likeQuery, tagQuery, limit]
+  //   );
+
+  //   return result.rows;
+  // }
+
+  // private async queryIndexedRowsByArtist(input: ListKtvIndexedSongsByArtistInput): Promise<IndexedSearchRow[]> {
+  //   const limit = discoverySongPageLimit(input.limit);
+  //   const offset = discoverySongPageOffset(input.offset);
+  //   const result = await this.db.query<IndexedSearchRow>(
+  //     `SELECT s.id AS song_id,
+  //             s.title,
+  //             s.primary_artist_name,
+  //             s.style_tags,
+  //             'artist'::text AS match_reason,
+  //             s.request_count AS score,
+  //             s.id AS asset_id,
+  //             s.file_name,
+  //             s.file_path,
+  //             s.extension,
+  //             s.size_bytes,
+  //             s.parse_confidence,
+  //             s.technical_metadata,
+  //             s.missing_at
+  //      FROM ktv_songs s
+  //      WHERE s.missing_at IS NULL
+  //        AND $1 = ANY(
+  //          CASE
+  //            WHEN cardinality(s.artist_names) > 0 THEN s.artist_names
+  //            ELSE ARRAY[s.primary_artist_name]::text[]
+  //          END
+  //        )
+  //      ORDER BY s.request_count DESC, s.last_requested_at DESC NULLS LAST, s.title ASC, s.primary_artist_name ASC, s.file_name ASC
+  //      LIMIT $2 OFFSET $3`,
+  //     [input.artistId, limit, offset]
+  //   );
+
+  //   return result.rows;
+  // }
+
+  // private async queryIndexedRowsByGenre(input: ListKtvIndexedSongsByGenreInput): Promise<IndexedSearchRow[]> {
+  //   const limit = discoverySongPageLimit(input.limit);
+  //   const offset = discoverySongPageOffset(input.offset);
+  //   const isUntagged = input.genre === untaggedDiscoveryGenre;
+  //   const genreWhere = isUntagged
+  //     ? "AND NOT EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE length(trim(tag_name)) > 0)"
+  //     : "AND $1 = ANY(s.style_tags)";
+  //   const values = isUntagged ? [limit, offset] : [input.genre, limit, offset];
+  //   const limitParam = isUntagged ? "$1" : "$2";
+  //   const offsetParam = isUntagged ? "$2" : "$3";
+  //   const result = await this.db.query<IndexedSearchRow>(
+  //     `SELECT s.id AS song_id,
+  //             s.title,
+  //             s.primary_artist_name,
+  //             s.style_tags,
+  //             'style'::text AS match_reason,
+  //             s.request_count AS score,
+  //             s.id AS asset_id,
+  //             s.file_name,
+  //             s.file_path,
+  //             s.extension,
+  //             s.size_bytes,
+  //             s.parse_confidence,
+  //             s.technical_metadata,
+  //             s.missing_at
+  //      FROM ktv_songs s
+  //      WHERE s.missing_at IS NULL
+  //        ${genreWhere}
+  //      ORDER BY s.request_count DESC, s.last_requested_at DESC NULLS LAST, s.title ASC, s.primary_artist_name ASC, s.file_name ASC
+  //      LIMIT ${limitParam} OFFSET ${offsetParam}`,
+  //     values
+  //   );
+
+  //   return result.rows;
+  // }
+
   private async queryIndexedRows(input: SearchKtvIndexedSongsInput): Promise<IndexedSearchRow[]> {
     const normalizedQuery = normalizeSearchText(input.query);
     const likeQuery = `%${normalizedQuery}%`;
+    const prefixQuery = `${normalizedQuery}%`;
     const tagQuery = `%${input.query.trim()}%`;
     const limit = Math.min(500, Math.max(1, input.limit ?? 20));
-    const matchedSongOrder = input.shuffle
-      ? "random(), score DESC, title ASC, primary_artist_name ASC"
-      : "score DESC, title ASC, primary_artist_name ASC";
+    const offset = Math.max(0, Math.trunc(input.offset ?? 0));
+
+    const values: unknown[] = [normalizedQuery, likeQuery, tagQuery, prefixQuery];
+    const extraConditions: string[] = [];
+
+    const languageFilter = String(input.language ?? "").trim();
+    if (languageFilter && languageFilter.toLowerCase() !== "all") {
+      values.push(languageFilter);
+      extraConditions.push(`s.language = $${values.length}`);
+    }
+
+    const decadeFilter = String(input.decade ?? "").trim();
+    if (decadeFilter && decadeFilter.toLowerCase() !== "all") {
+      values.push(decadeFilter);
+      extraConditions.push(`s.decade = $${values.length}`);
+    }
+
+    if (input.chorusOnly) {
+      extraConditions.push("s.is_chorus >= 1");
+    }
+
+    if (input.ktvOnly) {
+      extraConditions.push("s.audio_tracks_count >= 2");
+    }
+
+    values.push(limit);
+    const limitParam = `$${values.length}`;
+    values.push(offset);
+    const offsetParam = `$${values.length}`;
+
+    const extraWhere = extraConditions.length > 0 ? `\n         AND ${extraConditions.join("\n         AND ")}` : "";
+
+    let matchedSongOrder: string;
+    if (input.shuffle) {
+      matchedSongOrder = "random(), score DESC, s.title ASC, s.primary_artist_name ASC";
+    } else if (input.sort === "hot") {
+      matchedSongOrder = "s.request_count DESC, s.last_requested_at DESC NULLS LAST, score DESC, s.title ASC";
+    } else if (input.sort === "year") {
+      matchedSongOrder = "s.release_year DESC NULLS LAST, s.request_count DESC, score DESC, s.title ASC";
+    } else {
+      matchedSongOrder = "score DESC, s.request_count DESC, s.title ASC, s.primary_artist_name ASC";
+    }
 
     const result = await this.db.query<IndexedSearchRow>(
       `SELECT s.id AS song_id,
               s.title,
               s.primary_artist_name,
+              s.display_artists,
+              s.artist_names,
+              s.language,
+              s.decade,
+              s.release_year,
+              s.is_chorus,
+              s.version_type,
+              s.resolution_label,
+              s.video_codec,
+              s.audio_tracks_count,
+              s.request_count,
               s.style_tags,
               CASE
                 WHEN $1 = '' THEN 1
@@ -582,10 +951,13 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
                 WHEN s.normalized_primary_artist_name = $1 THEN 90
                 WHEN EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 85
                 WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 70
+                WHEN lower(s.title_initials) LIKE $4 THEN 65
+                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $4) THEN 62
                 WHEN s.normalized_primary_artist_name LIKE $2
                   OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 60
                 WHEN s.title_pinyin LIKE $2 THEN 50
-                WHEN s.title_initials LIKE $2 THEN 45
+                WHEN lower(s.title_initials) LIKE $2 THEN 45
+                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2) THEN 42
                 WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 35
                 ELSE 0
               END AS score,
@@ -595,10 +967,13 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
                 WHEN s.normalized_primary_artist_name = $1
                   OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 'artist'
                 WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 'normalized_title'
+                WHEN lower(s.title_initials) LIKE $4 THEN 'initials'
+                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $4) THEN 'artist'
                 WHEN s.normalized_primary_artist_name LIKE $2
                   OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 'artist'
                 WHEN s.title_pinyin LIKE $2 THEN 'pinyin'
-                WHEN s.title_initials LIKE $2 THEN 'initials'
+                WHEN lower(s.title_initials) LIKE $2 THEN 'initials'
+                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2) THEN 'artist'
                 WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 'style'
                 ELSE 'default'
               END AS match_reason,
@@ -611,21 +986,22 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
               s.technical_metadata,
               s.missing_at
        FROM ktv_songs s
-       WHERE s.missing_at IS NULL
+       WHERE s.missing_at IS NULL${extraWhere}
          AND (
            $1 = ''
            OR s.normalized_title = $1
            OR s.normalized_title LIKE $2
            OR similarity(s.normalized_title, $1) > 0.25
            OR s.title_pinyin LIKE $2
-           OR s.title_initials LIKE $2
+           OR lower(s.title_initials) LIKE $2
            OR s.normalized_primary_artist_name LIKE $2
+           OR EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2)
            OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3)
            OR EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3)
          )
        ORDER BY ${matchedSongOrder}
-       LIMIT $4`,
-      [normalizedQuery, likeQuery, tagQuery, limit]
+       LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      values
     );
 
     return result.rows;
@@ -634,10 +1010,26 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
   private async queryIndexedRowsByArtist(input: ListKtvIndexedSongsByArtistInput): Promise<IndexedSearchRow[]> {
     const limit = discoverySongPageLimit(input.limit);
     const offset = discoverySongPageOffset(input.offset);
+    const orderBy =
+      input.sort === "year"
+        ? "s.release_year DESC NULLS LAST, s.request_count DESC, s.title ASC, s.file_name ASC"
+        : "s.request_count DESC, s.last_requested_at DESC NULLS LAST, s.title ASC, s.primary_artist_name ASC, s.file_name ASC";
+
     const result = await this.db.query<IndexedSearchRow>(
       `SELECT s.id AS song_id,
               s.title,
               s.primary_artist_name,
+              s.display_artists,
+              s.artist_names,
+              s.language,
+              s.decade,
+              s.release_year,
+              s.is_chorus,
+              s.version_type,
+              s.resolution_label,
+              s.video_codec,
+              s.audio_tracks_count,
+              s.request_count,
               s.style_tags,
               'artist'::text AS match_reason,
               s.request_count AS score,
@@ -657,7 +1049,7 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
              ELSE ARRAY[s.primary_artist_name]::text[]
            END
          )
-       ORDER BY s.request_count DESC, s.last_requested_at DESC NULLS LAST, s.title ASC, s.primary_artist_name ASC, s.file_name ASC
+       ORDER BY ${orderBy}
        LIMIT $2 OFFSET $3`,
       [input.artistId, limit, offset]
     );
@@ -679,6 +1071,17 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
       `SELECT s.id AS song_id,
               s.title,
               s.primary_artist_name,
+              s.display_artists,
+              s.artist_names,
+              s.language,
+              s.decade,
+              s.release_year,
+              s.is_chorus,
+              s.version_type,
+              s.resolution_label,
+              s.video_codec,
+              s.audio_tracks_count,
+              s.request_count,
               s.style_tags,
               'style'::text AS match_reason,
               s.request_count AS score,
@@ -1228,6 +1631,33 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
   }
 }
 
+// function mapIndexedSearchRows(
+//   rows: readonly IndexedSearchRow[],
+//   input: Pick<SearchKtvIndexedSongsInput, "queuedIndexedAssetIds" | "unreadableIndexedAssetIds">
+// ): SongSearchIndexedResult[] {
+//   const queuedIndexedAssetIds = new Set(input.queuedIndexedAssetIds ?? []);
+//   const unreadableIndexedAssetIds = new Set(input.unreadableIndexedAssetIds ?? []);
+
+//   return mapGroupedRows(rows, (row): SongSearchIndexedVersionOption => {
+//     const indexedAssetId = row.asset_id;
+//     const unreadable = unreadableIndexedAssetIds.has(indexedAssetId);
+//     const queued = queuedIndexedAssetIds.has(indexedAssetId);
+
+//     return {
+//       indexedAssetId,
+//       displayName: row.file_name,
+//       sourceLabel: "KTV索引",
+//       extension: row.extension,
+//       sizeBytes: toNullableNumber(row.size_bytes),
+//       audioTrackCount: readAudioTrackCount(row.technical_metadata),
+//       styleTags: normalizeStyleTags(row.style_tags),
+//       category: displayCategory(row.style_tags),
+//       queueState: unreadable ? "file_unreadable" : queued ? "queued" : "not_queued",
+//       canQueue: !unreadable,
+//       disabledLabel: unreadable ? "文件不可读" : null
+//     };
+//   });
+// }
 function mapIndexedSearchRows(
   rows: readonly IndexedSearchRow[],
   input: Pick<SearchKtvIndexedSongsInput, "queuedIndexedAssetIds" | "unreadableIndexedAssetIds">
@@ -1239,6 +1669,9 @@ function mapIndexedSearchRows(
     const indexedAssetId = row.asset_id;
     const unreadable = unreadableIndexedAssetIds.has(indexedAssetId);
     const queued = queuedIndexedAssetIds.has(indexedAssetId);
+    const audioTrackCount = toNullableNumber(row.audio_tracks_count ?? null) ?? readAudioTrackCount(row.technical_metadata);
+    const versionType = row.version_type || ((audioTrackCount ?? 1) >= 2 ? "KTV" : "Official");
+    const isKtv = (audioTrackCount ?? 1) >= 2 || versionType.toUpperCase() === "KTV";
 
     return {
       indexedAssetId,
@@ -1246,7 +1679,11 @@ function mapIndexedSearchRows(
       sourceLabel: "KTV索引",
       extension: row.extension,
       sizeBytes: toNullableNumber(row.size_bytes),
-      audioTrackCount: readAudioTrackCount(row.technical_metadata),
+      audioTrackCount,
+      resolutionLabel: row.resolution_label || "SD",
+      versionType,
+      isKtv,
+      videoCodec: row.video_codec ?? null,
       styleTags: normalizeStyleTags(row.style_tags),
       category: displayCategory(row.style_tags),
       queueState: unreadable ? "file_unreadable" : queued ? "queued" : "not_queued",
@@ -1271,6 +1708,32 @@ function mapDiagnosticsPreviewRows(rows: readonly IndexedSearchRow[]): KtvIndexD
   }));
 }
 
+// function mapGroupedRows<TVersion>(
+//   rows: readonly IndexedSearchRow[],
+//   mapVersion: (row: IndexedSearchRow) => TVersion
+// ): Array<Omit<SongSearchIndexedResult, "versions"> & { versions: TVersion[] }> {
+//   const bySongId = new Map<string, Array<IndexedSearchRow>>();
+//   for (const row of rows) {
+//     const songRows = bySongId.get(row.song_id) ?? [];
+//     songRows.push(row);
+//     bySongId.set(row.song_id, songRows);
+//   }
+
+//   return Array.from(bySongId.values()).map((songRows) => {
+//     const first = songRows[0]!;
+//     return {
+//       indexedSongId: first.song_id,
+//       title: first.title,
+//       artistName: first.primary_artist_name,
+//       styleTags: normalizeStyleTags(first.style_tags),
+//       category: displayCategory(first.style_tags),
+//       sourceLabel: "KTV索引",
+//       matchReason: first.match_reason,
+//       versions: songRows.map(mapVersion)
+//     };
+//   });
+// }
+
 function mapGroupedRows<TVersion>(
   rows: readonly IndexedSearchRow[],
   mapVersion: (row: IndexedSearchRow) => TVersion
@@ -1284,10 +1747,22 @@ function mapGroupedRows<TVersion>(
 
   return Array.from(bySongId.values()).map((songRows) => {
     const first = songRows[0]!;
+    const artistNames =
+      Array.isArray(first.artist_names) && first.artist_names.length > 0
+        ? first.artist_names
+        : [first.primary_artist_name];
+    const displayArtists = first.display_artists?.trim() || artistNames.join(" / ");
     return {
       indexedSongId: first.song_id,
       title: first.title,
       artistName: first.primary_artist_name,
+      displayArtists,
+      artistNames,
+      ...(first.language ? { language: first.language } : {}),
+      ...(first.decade ? { decade: first.decade } : {}),
+      releaseYear: toNullableNumber(first.release_year ?? null),
+      isChorus: toNumber(first.is_chorus ?? (artistNames.length > 1 ? 1 : 0)),
+      playCount: toNumber(first.request_count ?? 0),
       styleTags: normalizeStyleTags(first.style_tags),
       category: displayCategory(first.style_tags),
       sourceLabel: "KTV索引",

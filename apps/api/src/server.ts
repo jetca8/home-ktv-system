@@ -1,3 +1,6 @@
+import { AdminSongOpsService } from "./modules/admin/admin-song-ops-service.js";
+import { registerAdminSongOpsRoutes } from "./routes/admin-song-ops.js";
+
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { join } from "node:path";
@@ -127,6 +130,15 @@ export async function createServer(config: ApiConfigInput = loadConfig(), option
   });
   if (pool && repositories.ktvIndex) {
     await registerAdminKtvIndexRoutes(server, { ktvIndex: repositories.ktvIndex });
+    const adminSongOps = new AdminSongOpsService({
+      pool,
+      config: resolvedConfig,
+      repositories,
+      mediaPathResolver,
+      mediaGateway,
+      broadcaster
+    });
+    await registerAdminSongOpsRoutes(server, { adminSongOps });
   }
   await registerAdminRoomsRoutes(server, {
     config: resolvedConfig,

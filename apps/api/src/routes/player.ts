@@ -31,6 +31,8 @@ const telemetryKinds = new Set<PlayerTelemetryKind>([
   "recovery_fallback_start_over"
 ]);
 
+const QUALIFIED_PLAY_THRESHOLD_MS = 60_000;
+
 export interface PlayerRouteRepositories {
   rooms: RoomRepository;
   playbackSessions: PlaybackSessionRepository & {
@@ -171,6 +173,18 @@ export async function registerPlayerRoutes(server: FastifyInstance, dependencies
       deviceRepository: dependencies.repositories.deviceSessions,
       playbackSessions: dependencies.repositories.playbackSessions
     });
+
+    if (
+      body.currentQueueEntryId &&
+      typeof body.playbackPositionMs === "number" &&
+      body.playbackPositionMs >= QUALIFIED_PLAY_THRESHOLD_MS
+    ) {
+      await dependencies.repositories.queueEntries.recordQualifiedPlay?.({
+        roomId: room.id,
+        queueEntryId: body.currentQueueEntryId
+      });
+    }
+
     const snapshot = await buildRoomSnapshot({
       roomSlug,
       config: dependencies.config,
@@ -198,6 +212,18 @@ export async function registerPlayerRoutes(server: FastifyInstance, dependencies
     if (!eventType || !telemetryKinds.has(eventType)) {
       await reply.code(400).send({ code: "INVALID_TELEMETRY_EVENT" });
       return;
+    }
+
+    if (
+      body.queueEntryId &&
+      (eventType === "playing" || eventType === "ended") &&
+      typeof body.playbackPositionMs === "number" &&
+      body.playbackPositionMs >= QUALIFIED_PLAY_THRESHOLD_MS
+    ) {
+      await dependencies.repositories.queueEntries.recordQualifiedPlay?.({
+        roomId: room.id,
+        queueEntryId: body.queueEntryId
+      });
     }
 
     if (eventType === "ended") {

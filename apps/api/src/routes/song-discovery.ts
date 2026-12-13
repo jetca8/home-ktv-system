@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type {
   QueueEntry,
   SongDiscoveryArtist,
+  SongDiscoveryArtistsResponse,
   SongDiscoveryGenre,
   SongDiscoveryResponse,
   SongDiscoverySongsResponse,
@@ -11,7 +12,7 @@ import type {
 } from "@home-ktv/domain";
 import { songCoverKey } from "../modules/covers/types.js";
 import type { SongCoverRepository } from "../modules/covers/song-cover-repository.js";
-import type { KtvIndexReadRepository } from "../modules/ktv-index/ktv-index-read-repository.js";
+import type { KtvIndexReadRepository, KtvSongSortMode } from "../modules/ktv-index/ktv-index-read-repository.js";
 import type { QueueEntryRepository } from "../modules/playback/repositories/queue-entry-repository.js";
 import type { RoomRepository } from "../modules/rooms/repositories/room-repository.js";
 
@@ -20,7 +21,13 @@ export interface SongDiscoveryRouteDependencies {
   queueEntries: QueueEntryRepository;
   ktvIndex?: Pick<
     KtvIndexReadRepository,
-    "searchIndexedSongs" | "listDiscoveryArtists" | "listDiscoveryGenres" | "listIndexedSongsByArtist" | "listIndexedSongsByGenre"
+    | "searchIndexedSongs"
+    | "listDiscoveryArtists"
+    | "listArtists"
+    | "listHotSongs"
+    | "listDiscoveryGenres"
+    | "listIndexedSongsByArtist"
+    | "listIndexedSongsByGenre"
   >;
   songCovers?: Pick<SongCoverRepository, "findBySongKeys">;
 }
@@ -31,6 +38,14 @@ interface SongDiscoveryQuery {
 }
 
 interface SongDiscoverySongsQuery {
+  limit?: string | number;
+  offset?: string | number;
+  sort?: string;
+}
+
+interface SongArtistsDirectoryQuery {
+  initial?: string;
+  q?: string;
   limit?: string | number;
   offset?: string | number;
 }
@@ -76,6 +91,79 @@ export async function registerSongDiscoveryRoutes(
     }
   );
 
+  // Paginated A-Z and pinyin artist directory backed by ktv_artists
+  server.get<{ Params: { roomSlug: string }; Querystring: SongArtistsDirectoryQuery }>(
+    "/rooms/:roomSlug/songs/artists",
+    async (request, reply) => {
+      const room = await dependencies.rooms.findBySlug(request.params.roomSlug);
+      if (!room) {
+        await reply.code(404).send({ code: "ROOM_NOT_FOUND" });
+        return;
+      }
+
+      if (!dependencies.ktvIndex?.listArtists) {
+        const empty: SongDiscoveryArtistsResponse = { artists: [], nextOffset: null };
+        await reply.send(empty);
+        return;
+      }
+
+      const page = parseSongsPage(request.query);
+      const rows = await dependencies.ktvIndex.listArtists({
+        initial: request.query.initial,
+        query: request.query.q,
+        limit: page.limit,
+        offset: page.offset
+      });
+      const artists: SongDiscoveryArtist[] = rows.map((artist) => ({
+        artistId: artist.artistId,
+        artistName: artist.artistName,
+        ...(artist.pinyinInitial ? { pinyinInitial: artist.pinyinInitial } : {}),
+        ...(artist.pinyinShort ? { pinyinShort: artist.pinyinShort } : {}),
+        songCount: artist.songCount,
+        songs: []
+      }));
+
+      const response: SongDiscoveryArtistsResponse = {
+        artists,
+        nextOffset: rows.length >= page.limit ? page.offset + artists.length : null
+      };
+      await reply.send(response);
+    }
+  );
+
+  // Hot chart (Top 50 by default, ordered by request_count DESC)
+  server.get<{ Params: { roomSlug: string }; Querystring: SongDiscoverySongsQuery }>(
+    "/rooms/:roomSlug/songs/hot",
+    async (request, reply) => {
+      const room = await dependencies.rooms.findBySlug(request.params.roomSlug);
+      if (!room) {
+        await reply.code(404).send({ code: "ROOM_NOT_FOUND" });
+        return;
+      }
+
+      if (!dependencies.ktvIndex?.listHotSongs) {
+        await reply.send(emptySongsPage());
+        return;
+      }
+
+      const limit = parseHotLimit(request.query.limit);
+      const offset = parseOffset(request.query.offset);
+      const queue = await dependencies.queueEntries.listEffectiveQueue(room.id);
+      const records = await dependencies.ktvIndex.listHotSongs({
+        limit,
+        offset,
+        queuedIndexedAssetIds: queuedNasAssetIds(queue),
+        unreadableIndexedAssetIds: []
+      });
+      const songs = await songsFromIndexedRecords(records, dependencies);
+      const response: SongDiscoverySongsResponse = {
+        songs: await attachCoverImageUrls(songs, dependencies.songCovers),
+        nextOffset: records.length >= limit ? offset + songs.length : null
+      };
+      await reply.send(response);
+    }
+  );
+
   server.get<{ Params: { roomSlug: string; artistId: string }; Querystring: SongDiscoverySongsQuery }>(
     "/rooms/:roomSlug/songs/discovery/artists/:artistId/songs",
     async (request, reply) => {
@@ -91,9 +179,11 @@ export async function registerSongDiscoveryRoutes(
       }
 
       const page = parseSongsPage(request.query);
+      const sort = parseSortMode(request.query.sort);
       const queue = await dependencies.queueEntries.listEffectiveQueue(room.id);
       const records = await dependencies.ktvIndex.listIndexedSongsByArtist({
         artistId: request.params.artistId,
+        sort,
         limit: page.limit,
         offset: page.offset,
         queuedIndexedAssetIds: queuedNasAssetIds(queue),
@@ -177,6 +267,18 @@ function parseLimit(rawLimit: string | number | undefined): number {
   const parsedLimit =
     typeof rawLimit === "number" ? Math.trunc(rawLimit) : Number.parseInt(String(rawLimit ?? ""), 10);
   return Math.min(30, Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 30));
+}
+
+function parseHotLimit(rawLimit: string | number | undefined): number {
+  const parsedLimit =
+    typeof rawLimit === "number" ? Math.trunc(rawLimit) : Number.parseInt(String(rawLimit ?? ""), 10);
+  return Math.min(100, Math.max(1, Number.isFinite(parsedLimit) ? parsedLimit : 50));
+}
+
+function parseSortMode(raw: string | undefined): KtvSongSortMode {
+  const val = String(raw ?? "").trim().toLowerCase();
+  if (val === "hot" || val === "year") return val;
+  return "default";
 }
 
 function parseSongsPage(query: SongDiscoverySongsQuery): { limit: number; offset: number } {
@@ -282,13 +384,20 @@ async function listFullGenreModules(
 
 function nasDiscoverySong(record: SongSearchIndexedResult, playCount: number): SongDiscoverySong {
   const genre = nasGenre(record);
+  const effectivePlayCount = Math.max(playCount, record.playCount ?? 0);
   return {
     source: "nas",
     songId: record.indexedSongId,
     title: record.title,
     artistId: nasArtistId(record.artistName),
     artistName: record.artistName,
+    ...(record.displayArtists ? { displayArtists: record.displayArtists } : {}),
+    ...(record.artistNames ? { artistNames: record.artistNames } : {}),
     language: "mandarin",
+    ...(record.language ? { languageLabel: record.language } : {}),
+    ...(record.decade ? { decade: record.decade } : {}),
+    ...(record.releaseYear !== undefined ? { releaseYear: record.releaseYear } : {}),
+    ...(record.isChorus !== undefined ? { isChorus: record.isChorus } : {}),
     genre,
     matchReason: record.matchReason === "style" ? "default" : record.matchReason,
     queueState: record.versions.some((version) => version.queueState === "queued") ? "queued" : "not_queued",
@@ -299,14 +408,18 @@ function nasDiscoverySong(record: SongSearchIndexedResult, playCount: number): S
       extension: version.extension,
       sizeBytes: version.sizeBytes,
       audioTrackCount: version.audioTrackCount,
+      ...(version.resolutionLabel ? { resolutionLabel: version.resolutionLabel } : {}),
+      ...(version.versionType ? { versionType: version.versionType } : {}),
+      ...(version.isKtv !== undefined ? { isKtv: version.isKtv } : {}),
+      ...(version.videoCodec !== undefined ? { videoCodec: version.videoCodec } : {}),
       ...(version.styleTags ? { styleTags: version.styleTags } : {}),
       category: version.category,
       queueState: version.queueState,
       canQueue: version.canQueue,
       disabledLabel: version.disabledLabel
     })),
-    playCount,
-    recommendationWeight: nasRecommendationWeight(playCount)
+    playCount: effectivePlayCount,
+    recommendationWeight: nasRecommendationWeight(effectivePlayCount)
   };
 }
 
