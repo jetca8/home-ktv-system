@@ -69,6 +69,22 @@ function normalizeText(value) {
     .replace(/\s+/gu, " ");
 }
 
+function cleanOptionalText(value) {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseSqliteTimestamp(value) {
+  const raw = cleanOptionalText(value);
+  if (!raw) return null;
+  const isoCandidate = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/u.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const parsed = new Date(isoCandidate);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
 function computeResolutionLabel(width, height) {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
@@ -191,10 +207,11 @@ function loadSqliteData(sqlitePath) {
     const mvs = sqlite.prepare(`
       SELECT
         id, title, title_pinyin, display_artists, album,
-        release_year, decade, language, genre, is_chorus, version_type,
+        release_year, release_date, decade, language, genre, is_chorus, version_type,
         duration_sec, width, height, video_codec,
         audio_tracks_count, vocal_track_idx, accompaniment_track_idx,
-        quality_score, relative_path, file_size_bytes, play_count
+        quality_score, relative_path, file_size_bytes, file_hash,
+        play_count, rating, added_at
       FROM mvs
     `).all();
 
@@ -281,80 +298,26 @@ function buildSongRecord(mvRow, mvArtists, overrides) {
     language: String(mvRow.language || "Unknown").trim() || "Unknown",
     releaseYear: mvRow.release_year ? Number(mvRow.release_year) : null,
     decade: String(mvRow.decade || "Unknown").trim() || "Unknown",
-    genre: mvRow.genre ? String(mvRow.genre).trim() : null,
+    genre: cleanOptionalText(mvRow.genre),
     isChorus: Number(mvRow.is_chorus) || (artistNames.length > 1 ? 1 : 0),
     versionType: String(mvRow.version_type || (audioTracks.length >= 2 ? "KTV" : "Official")).trim(),
     durationSec: mvRow.duration_sec ? Number(mvRow.duration_sec) : null,
     videoWidth: mvRow.width ? Number(mvRow.width) : null,
     videoHeight: mvRow.height ? Number(mvRow.height) : null,
-    videoCodec: mvRow.video_codec ? String(mvRow.video_codec).trim() : null,
+    videoCodec: cleanOptionalText(mvRow.video_codec),
     resolutionLabel,
     audioTracksCount: audioTracks.length,
     vocalTrackIdx: Number.isInteger(mvRow.vocal_track_idx) ? mvRow.vocal_track_idx : 0,
     accompanimentTrackIdx: Number.isInteger(mvRow.accompaniment_track_idx)
       ? mvRow.accompaniment_track_idx
       : (audioTracks.length >= 2 ? 1 : null),
-    qualityScore: Number(mvRow.quality_score) || 0
+    qualityScore: Number(mvRow.quality_score) || 0,
+    album: cleanOptionalText(mvRow.album),
+    releaseDate: cleanOptionalText(mvRow.release_date),
+    fileHash: cleanOptionalText(mvRow.file_hash),
+    rating: Math.max(0, Math.trunc(Number(mvRow.rating) || 0)),
+    createdAt: parseSqliteTimestamp(mvRow.added_at)
   };
-}
-
-async function upsertSongsBatch(pgClient, records, runId) {
-  if (records.length === 0) return;
-
-  const colsPerRow = 35;
-  const values = [];
-  const tuples = [];
-
-  for (let i = 0; i < records.length; i += 1) {
-    const r = records[i];
-    const base = i * colsPerRow;
-    const placeholders = [];
-    for (let c = 1; c <= colsPerRow; c += 1) {
-      placeholders.push(`$${base + c}`);
-    }
-    tuples.push(`(${placeholders.join(", ")})`);
-
-    values.push(
-      r.id,
-      r.title,
-      r.normalizedTitle,
-      r.titlePinyin,
-      r.titleInitials,
-      r.primaryArtistName,
-      r.normalizedPrimaryArtistName,
-      r.artistNames,
-      r.styleTags,
-      r.filePath,
-      r.relativePath,
-      r.fileName,
-      r.extension,
-      r.sizeBytes,
-      r.mtimeMs,
-      "hybrid",
-      1.0,
-      r.technicalStatus,
-      JSON.stringify(r.technicalMetadata),
-      r.sourceRoot,
-      "local-sqlite-sync",
-      runId,
-      runId,
-      r.requestCount,
-      r.sqliteMvId,
-      r.displayArtists,
-      r.artistInitials,
-      r.language,
-      r.releaseYear,
-      r.decade,
-      r.genre,
-      r.isChorus,
-      r.versionType,
-      r.durationSec,
-      r.videoWidth
-    );
-  }
-
-  // Split secondary metadata columns cleanly in a second parameter set? No, include all in one query.
-  void tuples;
 }
 
 async function upsertSongSingle(pgClient, r, runId) {
@@ -370,7 +333,7 @@ async function upsertSongSingle(pgClient, r, runId) {
       language, release_year, decade, genre, is_chorus, version_type,
       duration_sec, video_width, video_height, video_codec, resolution_label,
       audio_tracks_count, vocal_track_idx, accompaniment_track_idx, quality_score,
-      updated_at
+      album, release_date, file_hash, rating, created_at, updated_at
     )
     VALUES (
       $1, $2, $3, $4, $5,
@@ -382,7 +345,7 @@ async function upsertSongSingle(pgClient, r, runId) {
       $28, $29, $30, $31, $32, $33,
       $34, $35, $36, $37, $38,
       $39, $40, $41, $42,
-      now()
+      $43, $44, $45, $46, COALESCE($47::timestamptz, now()), now()
     )
     ON CONFLICT (id) DO UPDATE SET
       title = EXCLUDED.title,
@@ -426,6 +389,10 @@ async function upsertSongSingle(pgClient, r, runId) {
       vocal_track_idx = EXCLUDED.vocal_track_idx,
       accompaniment_track_idx = EXCLUDED.accompaniment_track_idx,
       quality_score = EXCLUDED.quality_score,
+      album = COALESCE(EXCLUDED.album, ktv_songs.album),
+      release_date = COALESCE(EXCLUDED.release_date, ktv_songs.release_date),
+      file_hash = COALESCE(EXCLUDED.file_hash, ktv_songs.file_hash),
+      rating = GREATEST(ktv_songs.rating, EXCLUDED.rating),
       updated_at = now()
     `,
     [
@@ -437,7 +404,8 @@ async function upsertSongSingle(pgClient, r, runId) {
       r.requestCount, r.sqliteMvId, r.displayArtists, r.artistInitials,
       r.language, r.releaseYear, r.decade, r.genre, r.isChorus, r.versionType,
       r.durationSec, r.videoWidth, r.videoHeight, r.videoCodec, r.resolutionLabel,
-      r.audioTracksCount, r.vocalTrackIdx, r.accompanimentTrackIdx, r.qualityScore
+      r.audioTracksCount, r.vocalTrackIdx, r.accompanimentTrackIdx, r.qualityScore,
+      r.album, r.releaseDate, r.fileHash, r.rating, r.createdAt
     ]
   );
 }
@@ -471,12 +439,28 @@ async function syncArtists(pgClient, artists, songCountByArtistName) {
           normalizeText(a.name),
           String(a.pinyin_initial || "#").toUpperCase(),
           normalizeText(a.pinyin_short || ""),
-          a.region || null,
-          a.artist_type || null,
+          cleanOptionalText(a.region),
+          cleanOptionalText(a.artist_type),
           count
         ]
       );
     }
+
+    // Advance ktv_artists sequence so future PostgreSQL-only inserts never collide with imported IDs
+    await pgClient.query(`
+      DO $$
+      DECLARE
+        seq_name TEXT;
+        max_id BIGINT;
+      BEGIN
+        seq_name := pg_get_serial_sequence('public.ktv_artists', 'id');
+        IF seq_name IS NOT NULL THEN
+          SELECT COALESCE(MAX(id), 0) INTO max_id FROM public.ktv_artists;
+          PERFORM setval(seq_name, GREATEST(max_id, 1), max_id > 0);
+        END IF;
+      END $$;
+    `);
+
     await pgClient.query("COMMIT");
   } catch (err) {
     await pgClient.query("ROLLBACK");
@@ -564,7 +548,9 @@ async function main() {
             title: parsed.title,
             title_pinyin: "",
             display_artists: parsed.artists.join(" / "),
+            album: null,
             release_year: null,
+            release_date: null,
             decade: "Unknown",
             language: "Unknown",
             genre: null,
@@ -578,7 +564,10 @@ async function main() {
             vocal_track_idx: 0,
             accompaniment_track_idx: isKtv ? 1 : null,
             quality_score: 0,
-            play_count: 0
+            file_hash: null,
+            play_count: 0,
+            rating: 0,
+            added_at: null
           };
         }
       }
