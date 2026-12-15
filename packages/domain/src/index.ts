@@ -47,7 +47,9 @@ export type ControlCommandType =
   | "promote-queue-entry"
   | "shuffle-queue"
   | "skip-current"
+  | "restart-current"
   | "switch-vocal-mode"
+  | "set-default-vocal-mode"
   | "set-volume"
   | "player-ended";
 export type ControlCommandResultStatus = "accepted" | "duplicate" | "conflict" | "rejected";
@@ -263,7 +265,6 @@ export interface SongSearchOnlineResult {
 }
 
 export type SongSearchIndexedQueueState = "not_queued" | "queued" | "source_missing" | "file_unreadable";
-
 export interface SongSearchIndexedVersionOption {
   indexedAssetId: string;
   displayName: string;
@@ -271,6 +272,10 @@ export interface SongSearchIndexedVersionOption {
   extension: string;
   sizeBytes: number | null;
   audioTrackCount: number | null;
+  resolutionLabel?: string;
+  versionType?: string;
+  isKtv?: boolean;
+  videoCodec?: string | null;
   styleTags?: readonly string[];
   category: string;
   queueState: SongSearchIndexedQueueState;
@@ -282,6 +287,13 @@ export interface SongSearchIndexedResult {
   indexedSongId: string;
   title: string;
   artistName: string;
+  displayArtists?: string;
+  artistNames?: readonly string[];
+  language?: string;
+  decade?: string;
+  releaseYear?: number | null;
+  isChorus?: number;
+  playCount?: number;
   styleTags?: readonly string[];
   category: string;
   sourceLabel: string;
@@ -304,6 +316,10 @@ export interface SongSearchNasVersionOption {
   extension: string;
   sizeBytes: number | null;
   audioTrackCount: number | null;
+  resolutionLabel?: string;
+  versionType?: string;
+  isKtv?: boolean;
+  videoCodec?: string | null;
   styleTags?: readonly string[];
   category: string;
   queueState: SongSearchNasQueueState;
@@ -315,6 +331,13 @@ export interface SongSearchNasResult {
   songId: SongId;
   title: string;
   artistName: string;
+  displayArtists?: string;
+  artistNames?: readonly string[];
+  language?: string;
+  decade?: string;
+  releaseYear?: number | null;
+  isChorus?: number;
+  playCount?: number;
   styleTags?: readonly string[];
   category: string;
   sourceLabel: string;
@@ -336,7 +359,13 @@ export interface SongDiscoverySong {
   songId: SongId;
   title: string;
   artistName: string;
+  displayArtists?: string;
+  artistNames?: readonly string[];
   language: Language;
+  languageLabel?: string;
+  decade?: string;
+  releaseYear?: number | null;
+  isChorus?: number;
   matchReason: SongSearchMatchReason;
   queueState: SongSearchQueueState;
   coverImageUrl?: string;
@@ -351,8 +380,15 @@ export interface SongDiscoverySong {
 export interface SongDiscoveryArtist {
   artistId: EntityId;
   artistName: string;
+  pinyinInitial?: string;
+  pinyinShort?: string;
   songCount: number;
   songs: SongDiscoverySong[];
+}
+
+export interface SongDiscoveryArtistsResponse {
+  artists: SongDiscoveryArtist[];
+  nextOffset: number | null;
 }
 
 export interface SongDiscoveryGenre {
@@ -667,6 +703,7 @@ export interface PlaybackSession {
   nextQueueEntryId: QueueEntryId | null;
   activeAssetId: AssetId | null;
   targetVocalMode: VocalMode;
+  defaultVocalMode?: Extract<VocalMode, "original" | "instrumental">;
   playerState: PlayerState;
   playerPositionMs: number;
   volumePercent?: number;

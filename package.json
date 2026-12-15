@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "dev": "turbo run dev --parallel",
-    "dev:local": "node scripts/dev-local.mjs",
+    "dev:local": "node --env-file-if-exists=.env scripts/dev-local.mjs",
     "db:migrate": "pnpm -F @home-ktv/api migrate",
     "ui:visual-check": "python3 scripts/visual_check.py ui",
     "ui:visual-check:test": "python3 scripts/visual_check_test.py",

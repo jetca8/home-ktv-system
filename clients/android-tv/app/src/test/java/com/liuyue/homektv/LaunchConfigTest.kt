@@ -13,9 +13,23 @@ class LaunchConfigTest {
             rawMediaUrl = "   ",
         )
 
-        assertEquals("https://ktv-api.shaolongfei.com", config.apiBaseUrl)
+        assertEquals("http://192.168.1.152:4000", config.apiBaseUrl)
         assertEquals("living-room", config.roomSlug)
         assertNull(config.mediaUrl)
+    }
+
+    @Test
+    fun usesSavedPreferencesWhenIntentValuesAreBlank() {
+        val config = LaunchConfig.from(
+            rawApiBaseUrl = null,
+            rawRoom = null,
+            rawMediaUrl = null,
+            savedApiBaseUrl = "192.168.1.200:4000/",
+            savedDeviceName = "影音室电视",
+        )
+
+        assertEquals("http://192.168.1.200:4000", config.apiBaseUrl)
+        assertEquals("影音室电视", config.deviceName)
     }
 
     @Test

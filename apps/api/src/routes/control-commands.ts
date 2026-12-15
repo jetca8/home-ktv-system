@@ -48,6 +48,10 @@ interface SwitchVocalModeBody extends BaseCommandBody {
   playbackPositionMs?: number;
 }
 
+interface SetDefaultVocalModeBody extends BaseCommandBody {
+  defaultVocalMode?: "original" | "instrumental";
+}
+
 interface SetVolumeBody extends BaseCommandBody {
   volumePercent?: number;
 }
@@ -118,11 +122,27 @@ export async function registerControlCommandRoutes(
     }
   );
 
+  server.post<{ Params: { roomSlug: string }; Body: BaseCommandBody }>(
+    "/rooms/:roomSlug/commands/restart-current",
+    async (request, reply) => {
+      await handleCommand(request, reply, dependencies, "restart-current", {});
+    }
+  );
+
   server.post<{ Params: { roomSlug: string }; Body: SwitchVocalModeBody }>(
     "/rooms/:roomSlug/commands/switch-vocal-mode",
     async (request, reply) => {
       await handleCommand(request, reply, dependencies, "switch-vocal-mode", {
         playbackPositionMs: request.body.playbackPositionMs
+      });
+    }
+  );
+
+  server.post<{ Params: { roomSlug: string }; Body: SetDefaultVocalModeBody }>(
+    "/rooms/:roomSlug/commands/set-default-vocal-mode",
+    async (request, reply) => {
+      await handleCommand(request, reply, dependencies, "set-default-vocal-mode", {
+        defaultVocalMode: request.body.defaultVocalMode
       });
     }
   );

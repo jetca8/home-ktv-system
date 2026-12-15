@@ -241,17 +241,62 @@ function ControllerApp() {
 }
 
 function AuthGate({ controller }: { controller: RoomControllerState }) {
+  const [customName, setCustomName] = useState("");
+  const [showLegacyAuth, setShowLegacyAuth] = useState(false);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [pending, setPending] = useState(false);
+  const [pendingProfileId, setPendingProfileId] = useState<string | null>(null);
   const isRegister = mode === "register";
-  const canSubmit = phone.trim().length > 0 && password.length >= 5 && (!isRegister || displayName.trim().length > 0);
+  const canSubmitLegacy = phone.trim().length > 0 && password.length >= 5 && (!isRegister || displayName.trim().length > 0);
+  const canSubmitCustom = customName.trim().length > 0 && !pending;
 
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
+  if (controller.authStatus === "checking") {
+    return (
+      <section className="auth-panel" aria-label="控制端账号">
+        <div className="auth-brand">
+          <span className="auth-brand__mark" aria-hidden="true">K</span>
+          <div>
+            <p>HomeKTV</p>
+            <h1>正在进入客厅包厢…</h1>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const pickFamilyProfile = async (profileId: string) => {
+    if (pending) {
+      return;
+    }
+    setPending(true);
+    setPendingProfileId(profileId);
+    try {
+      await controller.familyLogin({ profileId });
+    } finally {
+      setPending(false);
+      setPendingProfileId(null);
+    }
+  };
+
+  const submitCustomName = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!canSubmit || pending) {
+    if (!canSubmitCustom) {
+      return;
+    }
+    setPending(true);
+    try {
+      await controller.familyLogin({ displayName: customName.trim() });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const submitLegacy = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canSubmitLegacy || pending) {
       return;
     }
 
@@ -273,52 +318,113 @@ function AuthGate({ controller }: { controller: RoomControllerState }) {
         <span className="auth-brand__mark" aria-hidden="true">K</span>
         <div>
           <p>HomeKTV</p>
-          <h1>{isRegister ? "注册 KTV 控制端" : "登录 KTV 控制端"}</h1>
+          <h1>{showLegacyAuth ? (isRegister ? "注册 KTV 控制端" : "登录 KTV 控制端") : "今晚谁来点歌？"}</h1>
         </div>
       </div>
-      <form className="auth-form" onSubmit={(event) => void submit(event)}>
-        <label>
-          <span>手机号</span>
-          <input
-            autoComplete="tel"
-            inputMode="tel"
-            name="phone"
-            type="tel"
-            value={phone}
-            onChange={(event) => setPhone(event.target.value)}
-          />
-        </label>
-        {isRegister ? (
-          <label>
-            <span>昵称</span>
-            <input
-              autoComplete="name"
-              name="displayName"
-              type="text"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-            />
-          </label>
-        ) : null}
-        <label>
-          <span>密码</span>
-          <input
-            autoComplete={isRegister ? "new-password" : "current-password"}
-            name="password"
-            type="password"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
-        </label>
-        <button className="primary-button auth-submit" type="submit" disabled={!canSubmit || pending}>
-          {pending ? "处理中" : isRegister ? "注册并进入" : "登录"}
-        </button>
-      </form>
-      <div className="auth-switch">
-        <button className="secondary-button" type="button" onClick={() => setMode(isRegister ? "login" : "register")}>
-          {isRegister ? "已有账号，去登录" : "没有账号，去注册"}
-        </button>
-      </div>
+
+      {!showLegacyAuth ? (
+        <>
+          <p className="family-subtitle">点选你的头像即可免密进入，手机将自动记住身份</p>
+          <div className="family-grid" role="group" aria-label="选择家庭成员">
+            {controller.familyProfiles.map((profile) => {
+              const isLoading = pendingProfileId === profile.id;
+              return (
+                <button
+                  key={profile.id}
+                  className="family-card"
+                  type="button"
+                  disabled={pending}
+                  style={{ borderColor: `${profile.accent}55` }}
+                  onClick={() => void pickFamilyProfile(profile.id)}
+                >
+                  <span className="family-card__avatar" style={{ background: `${profile.accent}22` }} aria-hidden="true">
+                    {profile.avatar}
+                  </span>
+                  <span className="family-card__role">{profile.role}</span>
+                  <strong className="family-card__name">
+                    {isLoading ? "进入中…" : profile.displayName}
+                  </strong>
+                </button>
+              );
+            })}
+          </div>
+
+          <form className="family-custom-form" onSubmit={(event) => void submitCustomName(event)}>
+            <label className="family-custom-form__label">
+              <span>自定义名字（亲友来访）</span>
+              <div className="family-custom-form__row">
+                <input
+                  autoComplete="nickname"
+                  maxLength={24}
+                  name="customName"
+                  placeholder="输入昵称，如：外公、小李"
+                  type="text"
+                  value={customName}
+                  onChange={(event) => setCustomName(event.target.value)}
+                />
+                <button className="primary-button" type="submit" disabled={!canSubmitCustom}>
+                  进入
+                </button>
+              </div>
+            </label>
+          </form>
+
+          <div className="auth-legacy-toggle">
+            <button className="secondary-button compact-button" type="button" onClick={() => setShowLegacyAuth(true)}>
+              手机号密码登录
+            </button>
+          </div>
+        </>
+      ) : (
+        <>
+          <form className="auth-form" onSubmit={(event) => void submitLegacy(event)}>
+            <label>
+              <span>手机号</span>
+              <input
+                autoComplete="tel"
+                inputMode="tel"
+                name="phone"
+                type="tel"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+              />
+            </label>
+            {isRegister ? (
+              <label>
+                <span>昵称</span>
+                <input
+                  autoComplete="name"
+                  name="displayName"
+                  type="text"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                />
+              </label>
+            ) : null}
+            <label>
+              <span>密码</span>
+              <input
+                autoComplete={isRegister ? "new-password" : "current-password"}
+                name="password"
+                type="password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </label>
+            <button className="primary-button auth-submit" type="submit" disabled={!canSubmitLegacy || pending}>
+              {pending ? "处理中" : isRegister ? "注册并进入" : "登录"}
+            </button>
+          </form>
+          <div className="auth-switch">
+            <button className="secondary-button" type="button" onClick={() => setMode(isRegister ? "login" : "register")}>
+              {isRegister ? "已有账号，去登录" : "没有账号，去注册"}
+            </button>
+            <button className="secondary-button" type="button" onClick={() => setShowLegacyAuth(false)}>
+              返回家庭头像免密登录
+            </button>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -350,10 +456,22 @@ function AccountPanel({ controller }: { controller: RoomControllerState }) {
     }
   };
 
+  const matchedProfile = controller.familyProfiles.find(
+    (profile) => profile.displayName.toLowerCase() === user.displayName.toLowerCase()
+  );
+  const isSyntheticFamilyAccount = /^1000000000\d$/u.test(user.phone) || /^19\d{14}$/u.test(user.phone);
+  const accountSubtitle = matchedProfile
+    ? `${matchedProfile.role} · 免密已保存`
+    : isSyntheticFamilyAccount
+      ? "家庭成员 · 免密已保存"
+      : user.phone;
+
   return (
     <section className="account-panel" aria-label="我的账号">
       <div className="account-panel__main">
-        <span className="account-avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span>
+        <span className="account-avatar" aria-hidden="true">
+          {matchedProfile ? matchedProfile.avatar : user.displayName.slice(0, 1).toUpperCase()}
+        </span>
         <div>
           {editing ? (
             <label className="account-edit">
@@ -363,7 +481,7 @@ function AccountPanel({ controller }: { controller: RoomControllerState }) {
           ) : (
             <>
               <strong>{user.displayName}</strong>
-              <p>{user.phone}</p>
+              <p>{accountSubtitle}</p>
             </>
           )}
         </div>
@@ -384,7 +502,7 @@ function AccountPanel({ controller }: { controller: RoomControllerState }) {
               改昵称
             </button>
             <button className="secondary-button compact-button" type="button" onClick={() => void controller.logout()}>
-              退出
+              切换成员
             </button>
           </>
         )}
@@ -1032,10 +1150,55 @@ function ControlScreen({
           <p className="eyebrow">{t("current.eyebrow")}</p>
           <h2>{current?.currentQueueEntryPreview.songTitle ?? t("current.waiting")}</h2>
           <p>{current?.currentQueueEntryPreview.artistName ?? t("current.emptyQueue")}</p>
+          {(() => {
+            if (!current) return null;
+            const currentQueueEntry = snapshot?.queue.find((entry) => entry.queueEntryId === current.queueEntryId);
+            const currentRequester =
+              previewRequesterName(current.currentQueueEntryPreview) ??
+              (currentQueueEntry
+                ? currentQueueEntry.requestedByName?.trim() ||
+                  currentQueueEntry.requestedByUserPhone?.trim() ||
+                  currentQueueEntry.requestedBy?.trim() ||
+                  null
+                : null);
+            const nextPreview = current.nextQueueEntryPreview ?? null;
+            const nextQueueEntry = nextPreview
+              ? snapshot?.queue.find((entry) => entry.queueEntryId === nextPreview.queueEntryId)
+              : undefined;
+            const nextRequester =
+              previewRequesterName(nextPreview) ??
+              (nextQueueEntry
+                ? nextQueueEntry.requestedByName?.trim() ||
+                  nextQueueEntry.requestedByUserPhone?.trim() ||
+                  nextQueueEntry.requestedBy?.trim() ||
+                  null
+                : null);
+
+            return (
+              <>
+                {currentRequester ? (
+                  <p className="current-requester">{t("queue.requestedBy", { name: currentRequester })}</p>
+                ) : null}
+                {nextPreview ? (
+                  <div className="next-song-banner" aria-label={t("current.nextAria")}>
+                    <span className="next-song-banner__label">{t("current.nextLabel")}</span>
+                    <span className="next-song-banner__song">
+                      {nextPreview.songTitle}
+                      {nextPreview.artistName?.trim() ? ` - ${nextPreview.artistName.trim()}` : ""}
+                    </span>
+                    {nextRequester ? (
+                      <span className="next-song-banner__requester">· {t("queue.requestedBy", { name: nextRequester })}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            );
+          })()}
         </div>
         <div className="current-meta">
           <span className="playback-state-chip">{playbackLabel}</span>
           <span>{currentModeLabel}</span>
+          {current && !current.switchFamily ? <span className="single-track-chip">单音轨</span> : null}
         </div>
         <div className="volume-control">
           <div className="volume-control__header">
@@ -1058,9 +1221,33 @@ function ControlScreen({
           <button className="primary-button" type="button" disabled={!current} onClick={() => void controller.switchVocalMode()}>
             {switchLabel}
           </button>
+          <button className="secondary-button" type="button" disabled={!current} onClick={() => void controller.restartCurrent()}>
+            重唱
+          </button>
           <button className="danger-button" type="button" disabled={!current} onClick={controller.requestSkip}>
             {t("button.skip")}
           </button>
+        </div>
+        <div className="default-vocal-row" role="group" aria-label="新歌默认原伴唱">
+          <span className="default-vocal-row__label">新歌默认</span>
+          <div className="default-vocal-toggle">
+            <button
+              className={`default-vocal-toggle__btn${(snapshot?.defaultVocalMode ?? "instrumental") === "instrumental" ? " default-vocal-toggle__btn--active" : ""}`}
+              type="button"
+              disabled={!snapshot}
+              onClick={() => void controller.setDefaultVocalMode("instrumental")}
+            >
+              伴唱
+            </button>
+            <button
+              className={`default-vocal-toggle__btn${snapshot?.defaultVocalMode === "original" ? " default-vocal-toggle__btn--active" : ""}`}
+              type="button"
+              disabled={!snapshot}
+              onClick={() => void controller.setDefaultVocalMode("original")}
+            >
+              原唱
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1381,6 +1568,8 @@ function SearchNasSongRows({
                 <span>{version.sizeBytes == null ? t("search.unknownSize") : formatFileSize(version.sizeBytes)}</span>
                 {version.audioTrackCount === 1 ? (
                   <span className="single-track-badge">{t("search.singleAudioTrackSource")}</span>
+                ) : (version.audioTrackCount ?? 0) >= 2 || version.isKtv ? (
+                  <span className="multi-track-badge">{t("search.multiAudioTrackSource")}</span>
                 ) : null}
               </div>
             </div>
@@ -1612,7 +1801,14 @@ function DiscoverySongRow({
       </div>
       <div className="result-main">
         <strong>{song.title}</strong>
-        <p>{song.artistName}</p>
+        <div className="discovery-row-meta">
+          <p>{song.artistName}</p>
+          {primaryVersion?.audioTrackCount === 1 ? (
+            <span className="single-track-badge discovery-track-badge">{t("track.single")}</span>
+          ) : (primaryVersion?.audioTrackCount ?? 0) >= 2 || primaryVersion?.isKtv ? (
+            <span className="multi-track-badge discovery-track-badge">{t("track.multi")}</span>
+          ) : null}
+        </div>
       </div>
       <button
         className="primary-button add-circle-button"
@@ -1733,4 +1929,15 @@ function indexedVersionButtonLabel(
     return version.disabledLabel ?? t("search.indexedUnreadable");
   }
   return version.disabledLabel ?? t("search.indexedStale");
+}
+
+
+function previewRequesterName(
+  preview: { requestedByName?: string | null; requestedByUserPhone?: string | null } | null | undefined
+): string | null {
+  if (!preview) {
+    return null;
+  }
+  const value = preview.requestedByName?.trim() || preview.requestedByUserPhone?.trim() || "";
+  return value || null;
 }

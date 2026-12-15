@@ -155,6 +155,7 @@ export async function buildRoomControlSnapshot(input: BuildRoomControlSnapshotIn
     currentTarget: baseSnapshot.currentTarget,
     switchTarget: baseSnapshot.switchTarget,
     targetVocalMode: baseSnapshot.targetVocalMode ?? null,
+    defaultVocalMode: baseSnapshot.defaultVocalMode ?? session?.defaultVocalMode ?? "instrumental",
     queue: queuePreview,
     recentEvents: recentEvents.map(playbackEventPreview),
     onlineTasks: buildEmptyOnlineTaskSummary(),

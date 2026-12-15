@@ -13,17 +13,22 @@ import {
   type ControllerUser,
   createControlSession,
   deleteQueueEntry,
+  familyLoginControllerUser,
   fetchControllerSongHistory,
+  fetchFamilyProfiles,
   fetchSongDiscovery,
+  type FamilyMemberProfile,
   getCurrentControllerUser,
   loginControllerUser,
   logoutControllerUser,
   promoteQueueEntry,
   registerControllerUser,
   realtimeUrl,
+  restartCurrent,
   restoreControlSession,
   searchSongs,
   sendRoomInteraction,
+  setDefaultVocalMode,
   setVolume,
   shuffleQueue,
   skipCurrent,
@@ -35,6 +40,13 @@ import { getOrCreateDeviceId } from "../api/client.js";
 
 export const fallbackPollingIntervalMs = 5000;
 export const sessionRefreshIntervalMs = 15 * 60 * 1000;
+
+const defaultFamilyProfiles: FamilyMemberProfile[] = [
+  { id: "jet", role: "爸爸", displayName: "Jet", avatar: "👨", accent: "#38bdf8" },
+  { id: "mandy", role: "妈妈", displayName: "Mandy", avatar: "👩", accent: "#f472b6" },
+  { id: "sarah", role: "宝贝", displayName: "Sarah", avatar: "👧", accent: "#facc15" },
+  { id: "guest", role: "客人", displayName: "客人", avatar: "🎤", accent: "#34d399" }
+];
 
 interface ControllerCommandInput {
   roomSlug: string;
@@ -51,6 +63,7 @@ interface ControllerCommandResponse {
 export interface RoomControllerState {
   authStatus: "checking" | "authenticated" | "unauthenticated";
   authUser: ControllerUser | null;
+  familyProfiles: FamilyMemberProfile[];
   connectionStatus: "connecting" | "connected" | "reconnecting" | "error";
   deviceId: string;
   duplicateConfirm:
@@ -89,9 +102,12 @@ export interface RoomControllerState {
   setSongSearchQuery(query: string): void;
   setVolumePercent(volumePercent: number): void;
   submitSongSearch(): void;
+  restartCurrent(): Promise<void>;
   switchVocalMode(): Promise<void>;
+  setDefaultVocalMode(defaultVocalMode: "original" | "instrumental"): Promise<void>;
   undoDelete(queueEntryId: string): Promise<void>;
   cancelSkip(): void;
+  familyLogin(input: { profileId?: string; displayName?: string }): Promise<void>;
   login(input: { phone: string; password: string }): Promise<void>;
   register(input: { phone: string; password: string; displayName: string }): Promise<void>;
   logout(): Promise<void>;
@@ -103,6 +119,7 @@ export function useRoomControllerRuntime(): RoomControllerState {
   const [deviceId] = useState(() => getOrCreateDeviceId());
   const [authStatus, setAuthStatus] = useState<RoomControllerState["authStatus"]>("checking");
   const [authUser, setAuthUser] = useState<ControllerUser | null>(null);
+  const [familyProfiles, setFamilyProfiles] = useState<FamilyMemberProfile[]>(defaultFamilyProfiles);
   const [snapshot, setSnapshot] = useState<RoomControlSnapshot | null>(null);
   const [songSearch, setSongSearch] = useState<SongSearchResponse | null>(null);
   const [songSearchQuery, setSongSearchQueryState] = useState("");
@@ -129,8 +146,29 @@ export function useRoomControllerRuntime(): RoomControllerState {
 
   useEffect(() => {
     let cancelled = false;
+    void fetchFamilyProfiles()
+      .then((response) => {
+        if (!cancelled && response.profiles.length > 0) {
+          setFamilyProfiles(response.profiles);
+        }
+      })
+      .catch(() => {
+        // Keep built-in fallback profiles if offline or older API
+      });
+
     const loadUser = async () => {
       try {
+        if (initial.quickUser) {
+          const response = await familyLoginControllerUser({ displayName: initial.quickUser });
+          removeQuickUserFromUrl();
+          if (!cancelled) {
+            setAuthUser(response.user);
+            setAuthStatus("authenticated");
+            setErrorMessage(null);
+          }
+          return;
+        }
+
         const response = await getCurrentControllerUser();
         if (!cancelled) {
           setAuthUser(response.user);
@@ -155,7 +193,7 @@ export function useRoomControllerRuntime(): RoomControllerState {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [initial.quickUser]);
 
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -578,6 +616,7 @@ export function useRoomControllerRuntime(): RoomControllerState {
   return {
     authStatus,
     authUser,
+    familyProfiles,
     connectionStatus,
     deviceId,
     duplicateConfirm,
@@ -600,6 +639,17 @@ export function useRoomControllerRuntime(): RoomControllerState {
     addNasAsset,
     cancelDuplicateAdd: () => setDuplicateConfirm(null),
     cancelSkip: () => setSkipConfirmOpen(false),
+    familyLogin: async (input) => {
+      try {
+        const response = await familyLoginControllerUser(input);
+        setAuthUser(response.user);
+        setAuthStatus("authenticated");
+        setErrorMessage(null);
+      } catch (error) {
+        setErrorMessage(authErrorMessageFrom(error, "进入房间失败"));
+        throw error;
+      }
+    },
     login: async (input) => {
       try {
         const response = await loginControllerUser(input);
@@ -714,6 +764,26 @@ export function useRoomControllerRuntime(): RoomControllerState {
       }, 180);
     },
     submitSongSearch,
+    restartCurrent: async () => {
+      try {
+        await runCommand((input) => restartCurrent(input));
+        setErrorMessage(null);
+      } catch (error) {
+        if (isApiCode(error, "NO_ACTIVE_PLAYBACK")) {
+          setErrorMessage("当前没有正在播放的歌曲");
+          return;
+        }
+        setErrorMessage(errorMessageFrom(error, "重唱失败"));
+      }
+    },
+    setDefaultVocalMode: async (defaultVocalMode) => {
+      try {
+        await runCommand((input) => setDefaultVocalMode({ ...input, defaultVocalMode }));
+        setErrorMessage(null);
+      } catch (error) {
+        setErrorMessage(errorMessageFrom(error, "切换新歌默认原唱/伴唱失败"));
+      }
+    },
     switchVocalMode: async () => {
       try {
         await runCommand((input) =>
@@ -743,12 +813,24 @@ function normalizeVolumePercent(value: number): number {
   return Math.max(0, Math.min(100, Math.trunc(value)));
 }
 
-function readRuntimeParams(): { roomSlug: string; pairingToken: string | null } {
+function readRuntimeParams(): { roomSlug: string; pairingToken: string | null; quickUser: string | null } {
   const search = new URLSearchParams(window.location.search);
+  const rawQuickUser = search.get("u")?.trim() ?? "";
   return {
     roomSlug: "living-room",
-    pairingToken: search.get("token")
+    pairingToken: search.get("token"),
+    quickUser: rawQuickUser.length > 0 ? rawQuickUser : null
   };
+}
+
+function removeQuickUserFromUrl(): void {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("u")) {
+    return;
+  }
+
+  url.searchParams.delete("u");
+  history.replaceState(history.state, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 function createDiscoverySeed(): string {

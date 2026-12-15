@@ -124,6 +124,7 @@ interface QueueMutationContext {
     version: number;
     playerPositionMs: number;
     targetVocalMode: VocalMode;
+    defaultVocalMode?: Extract<VocalMode, "original" | "instrumental"> | undefined;
     activeAssetId: string | null;
     playerState: string;
   };
@@ -553,8 +554,12 @@ async function executeMutatingCommand(
         return rejected(input.commandId, input.sessionVersion, "SKIP_CONFIRMATION_REQUIRED");
       }
       return runAdvanceCommand(input, context, "skipped");
+    case "restart-current":
+      return restartCurrent(input, context);
     case "switch-vocal-mode":
       return switchVocalMode(input, context);
+    case "set-default-vocal-mode":
+      return setDefaultVocalMode(input, context);
     case "set-volume":
       return setVolume(input, context);
     case "player-ended":
@@ -589,7 +594,10 @@ async function addSourceQueueEntry(
     return rejected(input.commandId, input.sessionVersion, "SONG_NOT_QUEUEABLE");
   }
 
-  const preferredVocalMode = preferredVocalModeForPlayableMedia(playableMedia, context.session.targetVocalMode);
+  const preferredVocalMode = preferredVocalModeForPlayableMedia(
+    playableMedia,
+    context.session.defaultVocalMode ?? context.session.targetVocalMode
+  );
   if (!preferredVocalMode) {
     return rejected(input.commandId, input.sessionVersion, "SONG_NOT_QUEUEABLE");
   }
@@ -802,6 +810,87 @@ async function setVolume(
   };
 }
 
+async function restartCurrent(
+  input: ExecuteRoomCommandInput,
+  context: QueueMutationContext
+): Promise<CommandExecutionResult> {
+  const currentQueueEntryId = context.session.currentQueueEntryId;
+  if (!currentQueueEntryId) {
+    return rejected(input.commandId, input.sessionVersion, "NO_ACTIVE_PLAYBACK");
+  }
+
+  const currentEntry = await input.repositories.queueEntries.findById(currentQueueEntryId);
+  if (!currentEntry || currentEntry.roomId !== context.room.id) {
+    return rejected(input.commandId, input.sessionVersion, "NO_ACTIVE_PLAYBACK");
+  }
+
+  const playableMedia = await resolvePlayableMediaForQueueEntry(input.repositories, currentEntry);
+  if (!playableMedia) {
+    return rejected(input.commandId, input.sessionVersion, "NO_ACTIVE_PLAYBACK");
+  }
+
+  await markQueueEntryPlaybackState(input.repositories, {
+    roomId: context.room.id,
+    queueEntryId: currentEntry.id,
+    status: "loading",
+    startedAt: context.now
+  });
+
+  const updatedSession = await input.repositories.playbackSessions.startQueueEntry({
+    roomId: context.room.id,
+    queueEntryId: currentEntry.id,
+    activeAssetId: null,
+    targetVocalMode: context.session.targetVocalMode,
+    playerState: "loading",
+    playerPositionMs: 0,
+    nextQueueEntryId: context.session.nextQueueEntryId,
+    mediaStartedAt: null
+  });
+  if (!updatedSession) {
+    return rejected(input.commandId, input.sessionVersion, "PLAYBACK_SESSION_NOT_FOUND");
+  }
+
+  const snapshot = await finishAcceptedSnapshotCommand(input, context, updatedSession.version);
+  return {
+    status: "accepted",
+    commandId: input.commandId,
+    sessionVersion: snapshot.sessionVersion,
+    snapshot: snapshot.snapshot,
+    controlSessionCookie: snapshot.controlSessionCookie
+  };
+}
+
+async function setDefaultVocalMode(
+  input: ExecuteRoomCommandInput,
+  context: QueueMutationContext
+): Promise<CommandExecutionResult> {
+  const mode = input.payload.defaultVocalMode;
+  if (mode !== "original" && mode !== "instrumental") {
+    return rejected(input.commandId, input.sessionVersion, "INVALID_VOCAL_MODE");
+  }
+
+  if (!input.repositories.playbackSessions.setDefaultVocalMode) {
+    return rejected(input.commandId, input.sessionVersion, "DEFAULT_VOCAL_MODE_UNAVAILABLE");
+  }
+
+  const updatedSession = await input.repositories.playbackSessions.setDefaultVocalMode({
+    roomId: context.room.id,
+    defaultVocalMode: mode
+  });
+  if (!updatedSession) {
+    return rejected(input.commandId, input.sessionVersion, "PLAYBACK_SESSION_NOT_FOUND");
+  }
+
+  const snapshot = await finishAcceptedSnapshotCommand(input, context, updatedSession.version);
+  return {
+    status: "accepted",
+    commandId: input.commandId,
+    sessionVersion: snapshot.sessionVersion,
+    snapshot: snapshot.snapshot,
+    controlSessionCookie: snapshot.controlSessionCookie
+  };
+}
+
 async function runAdvanceCommand(
   input: ExecuteRoomCommandInput,
   context: QueueMutationContext,
@@ -960,10 +1049,19 @@ function isQueueablePlayableMedia(asset: PlayableMediaAsset): boolean {
 
 function preferredVocalModeForPlayableMedia(
   asset: PlayableMediaAsset,
-  sessionTargetVocalMode: VocalMode | string | null
+  sessionDefaultVocalMode: VocalMode | string | null
 ): "original" | "instrumental" | null {
-  const preferred = sessionTargetVocalMode === "original" ? "original" : "instrumental";
-  return hasPlayableMediaTrackForVocalMode(asset, preferred) ? preferred : null;
+  const preferred = sessionDefaultVocalMode === "original" ? "original" : "instrumental";
+  if (hasPlayableMediaTrackForVocalMode(asset, preferred)) {
+    return preferred;
+  }
+  if (hasPlayableMediaTrackForVocalMode(asset, "instrumental")) {
+    return "instrumental";
+  }
+  if (hasPlayableMediaTrackForVocalMode(asset, "original")) {
+    return "original";
+  }
+  return null;
 }
 
 function targetVocalModeForPlayableMedia(asset: PlayableMediaAsset, queueEntry: QueueEntry): VocalMode {

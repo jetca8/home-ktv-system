@@ -1,3 +1,8 @@
+import { registerAdminAuth } from "./modules/admin/admin-auth.js";
+import { AdminSongOpsService } from "./modules/admin/admin-song-ops-service.js";
+import { NewSongsIngestService } from "./modules/ingest/new-songs-ingest-service.js";
+import { registerAdminSongOpsRoutes } from "./routes/admin-song-ops.js";
+
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { join } from "node:path";
@@ -109,6 +114,7 @@ export async function createServer(config: ApiConfigInput = loadConfig(), option
 
   await server.register(websocket);
   await registerCors(server, { allowedOrigins: resolvedConfig.corsAllowedOrigins });
+  await registerAdminAuth(server, resolvedConfig);
   await registerHealthRoutes(server, {
     config: resolvedConfig,
     room,
@@ -127,6 +133,23 @@ export async function createServer(config: ApiConfigInput = loadConfig(), option
   });
   if (pool && repositories.ktvIndex) {
     await registerAdminKtvIndexRoutes(server, { ktvIndex: repositories.ktvIndex });
+    const adminSongOps = new AdminSongOpsService({
+      pool,
+      config: resolvedConfig,
+      repositories,
+      mediaPathResolver,
+      mediaGateway,
+      broadcaster
+    });
+    const newSongsIngest = new NewSongsIngestService({
+      pool,
+      config: resolvedConfig
+    });
+    await registerAdminSongOpsRoutes(server, {
+      config: resolvedConfig,
+      adminSongOps,
+      newSongsIngest
+    });
   }
   await registerAdminRoomsRoutes(server, {
     config: resolvedConfig,

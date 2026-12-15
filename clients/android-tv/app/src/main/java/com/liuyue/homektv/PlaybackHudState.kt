@@ -53,3 +53,10 @@ fun playbackStateLabelForMedia(
         else -> "待播放"
     }
 }
+
+fun formatNowPlayingOsdLine(prefix: String, preview: QueueEntryPreview): String {
+    val artistSuffix = preview.artistName.trim().takeIf { it.isNotEmpty() }?.let { " - $it" }.orEmpty()
+    val requester = requesterDisplayName(preview.requestedByName ?: preview.requestedByUserPhone)
+    val requesterSuffix = requester?.let { " · 点歌：$it" }.orEmpty()
+    return "$prefix · ${preview.songTitle}$artistSuffix$requesterSuffix"
+}

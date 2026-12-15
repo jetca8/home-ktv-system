@@ -27,7 +27,13 @@ export function PlayingScreen({
   const modeLabel = modeLabelFor(target?.vocalMode ?? "unknown");
   const clock = formatPlaybackClock(playbackPositionMs, durationMs);
   const audioTrackLabel = audioTrackLabelFor(target?.selectedTrackRef ?? null);
-  const requester = requesterDisplay(target?.currentQueueEntryPreview.requestedByName ?? null);
+  const requester = requesterDisplay(
+    target?.currentQueueEntryPreview.requestedByName ?? target?.currentQueueEntryPreview.requestedByUserPhone ?? null
+  );
+  const nextPreview = target?.nextQueueEntryPreview ?? null;
+  const nextRequester = requesterDisplay(
+    nextPreview?.requestedByName ?? nextPreview?.requestedByUserPhone ?? null
+  );
   const pointerActivatedPromptRef = useRef(false);
 
   const activateFirstPlayPrompt = () => {
@@ -40,7 +46,21 @@ export function PlayingScreen({
         <div style={styles.statusSlot}>
           <PlaybackStatusBanner notice={snapshot.notice} />
         </div>
-        <PairingQr pairing={snapshot.pairing} variant="corner" />
+        <div style={styles.topRightGroup}>
+          {target ? (
+            <div aria-label="当前与下一首" style={styles.nowPlayingOsd}>
+              <span style={styles.osdCurrentLine}>
+                {`正在唱 · ${target.currentQueueEntryPreview.songTitle}${target.currentQueueEntryPreview.artistName?.trim() ? ` - ${target.currentQueueEntryPreview.artistName.trim()}` : ""}${requester ? ` · 点歌：${requester.name}` : ""}`}
+              </span>
+              <span style={styles.osdNextLine}>
+                {nextPreview
+                  ? `下一首 · ${nextPreview.songTitle}${nextPreview.artistName?.trim() ? ` - ${nextPreview.artistName.trim()}` : ""}${nextRequester ? ` · 点歌：${nextRequester.name}` : ""}`
+                  : "下一首 · 暂无排队"}
+              </span>
+            </div>
+          ) : null}
+          <PairingQr pairing={snapshot.pairing} variant="corner" />
+        </div>
       </div>
       <footer aria-label="播放状态" style={styles.footer}>
         {requester ? (
@@ -186,6 +206,45 @@ const styles = {
   },
   statusSlot: {
     minWidth: 0
+  },
+  topRightGroup: {
+    alignItems: "flex-start",
+    display: "flex",
+    gap: 12,
+    marginLeft: "auto",
+    minWidth: 0
+  },
+  nowPlayingOsd: {
+    backdropFilter: "blur(16px)",
+    background: "rgba(10, 15, 28, 0.68)",
+    border: `1px solid ${tvTheme.colors.border}`,
+    borderRadius: 10,
+    boxShadow: "0 16px 48px rgba(0, 0, 0, 0.3)",
+    display: "grid",
+    gap: 5,
+    maxWidth: 540,
+    minWidth: 0,
+    padding: "11px 16px"
+  },
+  osdCurrentLine: {
+    color: tvTheme.colors.text,
+    display: "block",
+    fontSize: 17,
+    fontWeight: 850,
+    lineHeight: 1.25,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap"
+  },
+  osdNextLine: {
+    color: tvTheme.colors.textMuted,
+    display: "block",
+    fontSize: 14,
+    fontWeight: 750,
+    lineHeight: 1.25,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap"
   },
   footer: {
     backdropFilter: "blur(16px)",

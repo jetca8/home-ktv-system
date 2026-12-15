@@ -72,6 +72,12 @@ export interface UpdatePreferredVocalModeInput {
   preferredVocalMode: Extract<VocalMode, "original" | "instrumental">;
 }
 
+export interface RecordQualifiedPlayInput {
+  roomId: RoomId;
+  queueEntryId: QueueEntryId;
+  playedAt?: Date | undefined;
+}
+
 export interface QueueEntryRepository {
   findById(queueEntryId: QueueEntryId): Promise<QueueEntry | null>;
   listEffectiveQueue(roomId: RoomId): Promise<QueueEntry[]>;
@@ -86,6 +92,7 @@ export interface QueueEntryRepository {
   markPlaybackState?(input: MarkPlaybackStateQueueEntryInput): Promise<QueueEntry | null>;
   updatePreferredVocalMode?(input: UpdatePreferredVocalModeInput): Promise<QueueEntry | null>;
   markCompleted(input: MarkCompletedQueueEntryInput): Promise<QueueEntry | null>;
+  recordQualifiedPlay?(input: RecordQualifiedPlayInput): Promise<boolean>;
 }
 
 const queueEntrySelectColumns = `id, room_id, song_id,
@@ -268,20 +275,43 @@ export class PgQueueEntryRepository implements QueueEntryRepository {
       throw new Error("Queue entry insert did not return a row");
     }
 
-    await this.incrementNasRequestCount(source.songId, input.requestedAt ?? null);
+    // await this.incrementNasRequestCount(source.songId, input.requestedAt ?? null);
 
     return mapQueueEntryRow(row);
   }
 
-  private async incrementNasRequestCount(songId: SongId, requestedAt: Date | null): Promise<void> {
-    await this.db.query(
-      `UPDATE ktv_songs
-       SET request_count = request_count + 1,
-           last_requested_at = COALESCE($2, now()),
+  // private async incrementNasRequestCount(songId: SongId, requestedAt: Date | null): Promise<void> {
+  //   await this.db.query(
+  //     `UPDATE ktv_songs
+  //      SET request_count = request_count + 1,
+  //          last_requested_at = COALESCE($2, now()),
+  //          updated_at = now()
+  //      WHERE id = $1`,
+  //     [songId, requestedAt]
+  //   );
+  // }
+
+  async recordQualifiedPlay(input: RecordQualifiedPlayInput): Promise<boolean> {
+    const result = await this.db.query<{ id: string }>(
+      `WITH marked AS (
+         UPDATE queue_entries
+         SET play_counted_at = COALESCE($3, now())
+         WHERE room_id = $1
+           AND id = $2
+           AND play_counted_at IS NULL
+         RETURNING song_id
+       )
+       UPDATE ktv_songs s
+       SET request_count = s.request_count + 1,
+           last_requested_at = COALESCE($3, now()),
            updated_at = now()
-       WHERE id = $1`,
-      [songId, requestedAt]
+       FROM marked
+       WHERE s.id = marked.song_id
+       RETURNING s.id`,
+      [input.roomId, input.queueEntryId, input.playedAt ?? null]
     );
+
+    return result.rows.length > 0;
   }
 
   async markRemoved(input: MarkRemovedQueueEntryInput): Promise<QueueEntry | null> {

@@ -191,6 +191,7 @@ export interface RoomSnapshot {
   currentTarget: PlaybackTarget | null;
   switchTarget: SwitchTarget | null;
   targetVocalMode?: VocalMode | null;
+  defaultVocalMode?: Extract<VocalMode, "original" | "instrumental">;
   conflict: PlayerConflictState | null;
   notice: PlaybackNotice | null;
   generatedAt: string;
@@ -209,6 +210,7 @@ export interface RoomControlSnapshot {
   currentTarget: PlaybackTarget | null;
   switchTarget: SwitchTarget | null;
   targetVocalMode?: VocalMode | null;
+  defaultVocalMode?: Extract<VocalMode, "original" | "instrumental">;
   queue: readonly RoomQueueEntryPreview[];
   notice: PlaybackNotice | null;
   generatedAt: string;
