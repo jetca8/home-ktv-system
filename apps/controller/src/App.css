@@ -2356,3 +2356,88 @@ input:focus {
   background: rgba(34, 211, 238, 0.22);
   color: #f8fafc;
 }
+
+
+/* Multi-track badge & current/next requester styles */
+.multi-track-badge {
+  color: #bbf7d0;
+  background: rgba(34, 197, 94, 0.14) !important;
+  border: 1px solid rgba(34, 197, 94, 0.36) !important;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.compact-version-meta .multi-track-badge {
+  min-height: 18px;
+  padding: 2px 6px;
+  font-size: 0.66rem;
+}
+
+.discovery-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.discovery-row-meta p {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discovery-track-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  padding: 1px 7px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.current-requester {
+  margin: 6px 0 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: #67e8f9;
+}
+
+.next-song-banner {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.56);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.next-song-banner__label {
+  color: #94a3b8;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.next-song-banner__song {
+  color: #e2e8f0;
+  font-weight: 700;
+}
+
+.next-song-banner__requester {
+  color: #67e8f9;
+  font-weight: 700;
+}

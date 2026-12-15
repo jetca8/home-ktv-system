@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, rename, stat, unlink } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
@@ -33,6 +33,25 @@ export interface SoftDeleteSongResult {
   movedTo: string | null;
   skippedActivePlayback: boolean;
   removedQueueCount: number;
+  removedArtistDir: string | null;
+  removedArtists: string[];
+}
+
+export interface AdminOpsSongItem {
+  id: string;
+  title: string;
+  displayArtists: string;
+  artistNames: string[];
+  relativePath: string;
+  resolutionLabel: string;
+  versionType: string;
+  releaseYear: number | null;
+  language: string;
+  audioTracksCount: number;
+  vocalTrackIdx: number;
+  accompanimentTrackIdx: number | null;
+  qualityScore: number;
+  isCurrentlyPlaying: boolean;
 }
 
 export interface SwapTrackDbResult {
@@ -143,7 +162,7 @@ export class AdminSongOpsService {
         }
       }
 
-      const removeRes = await this.deps.pool.query(
+      const activeQueueRes = await this.deps.pool.query(
         `UPDATE queue_entries
          SET status = 'removed',
              removed_at = now(),
@@ -153,11 +172,12 @@ export class AdminSongOpsService {
            AND status IN ('queued', 'preparing', 'loading')`,
         [room.id, song.id]
       );
-      removedQueueCount = removeRes.rowCount ?? 0;
+      removedQueueCount = activeQueueRes.rowCount ?? 0;
     }
 
     let movedFrom: string | null = null;
     let movedTo: string | null = null;
+    let removedArtistDir: string | null = null;
     const resolved = await this.deps.mediaPathResolver.resolveAssetFile(song.file_path);
 
     if (resolved.ok) {
@@ -168,28 +188,122 @@ export class AdminSongOpsService {
       await mkdir(dirname(targetPath), { recursive: true });
       await moveFileSafe(resolved.filePath, targetPath);
       movedTo = targetPath;
+
+      // If this was the last song in the artist folder, remove the now-empty artist folder
+      removedArtistDir = await removeArtistFolderIfEmpty(dirname(resolved.filePath), this.deps.config.mediaRoot);
+    } else if (this.deps.config.mediaRoot.trim() && song.relative_path) {
+      const fallbackSubpath = safeRelativeSubpath(song.relative_path, song.file_path, this.deps.config.mediaRoot);
+      const fallbackDir = dirname(join(resolve(this.deps.config.mediaRoot), fallbackSubpath));
+      removedArtistDir = await removeArtistFolderIfEmpty(fallbackDir, this.deps.config.mediaRoot);
     }
 
-    await this.deps.pool.query(
-      `UPDATE ktv_songs
-       SET missing_at = now(),
-           updated_at = now()
-       WHERE id = $1`,
-      [song.id]
+    const artistsToCheck = Array.from(
+      new Set(
+        (Array.isArray(song.artist_names) && song.artist_names.length > 0
+          ? song.artist_names
+          : [song.primary_artist_name]
+        )
+          .map((a) => String(a ?? "").trim())
+          .filter(Boolean)
+      )
     );
 
-    const artistsToDecrement =
-      Array.isArray(song.artist_names) && song.artist_names.length > 0
-        ? song.artist_names
-        : [song.primary_artist_name];
-    if (artistsToDecrement.length > 0) {
-      await this.deps.pool.query(
-        `UPDATE ktv_artists
-         SET song_count = GREATEST(0, song_count - 1),
-             updated_at = now()
-         WHERE name = ANY($1::text[])`,
-        [artistsToDecrement]
+    const removedArtists: string[] = [];
+    const client = await this.deps.pool.connect();
+    try {
+      await client.query("BEGIN");
+
+      // Dynamically detach all FK references to queue_entries before deleting ktv_songs
+      const qRows = await client.query<{ id: string }>(
+        `SELECT id FROM queue_entries WHERE song_id = $1`,
+        [song.id]
       );
+      const qIds = qRows.rows.map((r) => r.id);
+      if (qIds.length > 0) {
+        const refFks = await client.query<{
+          qualified_table: string;
+          quoted_col: string;
+          is_not_null: boolean;
+        }>(
+          `SELECT
+             quote_ident(n.nspname) || '.' || quote_ident(cls.relname) AS qualified_table,
+             quote_ident(a.attname) AS quoted_col,
+             a.attnotnull AS is_not_null
+           FROM pg_constraint c
+           JOIN pg_class cls ON cls.oid = c.conrelid
+           JOIN pg_namespace n ON n.oid = cls.relnamespace
+           JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+           WHERE c.confrelid = 'public.queue_entries'::regclass
+             AND c.contype = 'f'
+             AND array_length(c.conkey, 1) = 1`
+        );
+        for (const fk of refFks.rows) {
+          if (fk.is_not_null) {
+            await client.query(
+              `DELETE FROM ${fk.qualified_table} WHERE ${fk.quoted_col} = ANY($1::text[])`,
+              [qIds]
+            );
+          } else {
+            await client.query(
+              `UPDATE ${fk.qualified_table} SET ${fk.quoted_col} = NULL WHERE ${fk.quoted_col} = ANY($1::text[])`,
+              [qIds]
+            );
+          }
+        }
+        await client.query(`DELETE FROM queue_entries WHERE song_id = $1`, [song.id]);
+      }
+
+      // Hard-delete song record from ktv_songs
+      await client.query(`DELETE FROM ktv_songs WHERE id = $1`, [song.id]);
+
+      // Recalculate each artist's remaining active songs; remove artist record if 0 remain
+      for (const artistName of artistsToCheck) {
+        const normArtist = normalizeArtistLookup(artistName);
+        if (!normArtist) continue;
+        const remainRes = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt
+           FROM ktv_songs
+           WHERE missing_at IS NULL
+             AND (
+               normalized_primary_artist_name = $1
+               OR EXISTS (
+                 SELECT 1
+                 FROM unnest(artist_names) AS a
+                 WHERE LOWER(TRIM(a)) = $1
+               )
+             )`,
+          [normArtist]
+        );
+        const remainingCount = remainRes.rows[0]?.cnt ?? 0;
+        if (remainingCount === 0) {
+          const delArtRes = await client.query<{ name: string }>(
+            `DELETE FROM ktv_artists
+             WHERE normalized_name = $1 OR LOWER(TRIM(name)) = $1
+             RETURNING name`,
+            [normArtist]
+          );
+          for (const row of delArtRes.rows) {
+            if (!removedArtists.includes(row.name)) {
+              removedArtists.push(row.name);
+            }
+          }
+        } else {
+          await client.query(
+            `UPDATE ktv_artists
+             SET song_count = $2,
+                 updated_at = now()
+             WHERE normalized_name = $1 OR LOWER(TRIM(name)) = $1`,
+            [normArtist, remainingCount]
+          );
+        }
+      }
+
+      await client.query("COMMIT");
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
     }
 
     if (room && (removedQueueCount > 0 || skippedActivePlayback)) {
@@ -203,7 +317,117 @@ export class AdminSongOpsService {
       movedFrom,
       movedTo,
       skippedActivePlayback,
-      removedQueueCount
+      removedQueueCount,
+      removedArtistDir,
+      removedArtists
+    };
+  }
+
+  async searchSongsForOps(query: string, limit = 30): Promise<{
+    currentPlaying: AdminOpsSongItem | null;
+    songs: AdminOpsSongItem[];
+  }> {
+    const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit)));
+    let currentSongId: string | null = null;
+    const room = await this.deps.repositories.rooms.findBySlug(this.deps.config.roomSlug);
+    if (room) {
+      const session = await this.deps.repositories.playbackSessions.findByRoomId(room.id);
+      if (session?.currentQueueEntryId) {
+        const entry = await this.deps.repositories.queueEntries.findById(session.currentQueueEntryId);
+        if (entry) {
+          currentSongId = entry.songId || entry.assetId;
+        }
+      }
+    }
+
+    type OpsSearchRow = {
+      id: string;
+      title: string;
+      display_artists: string | null;
+      primary_artist_name: string;
+      artist_names: string[] | null;
+      relative_path: string;
+      resolution_label: string;
+      version_type: string;
+      release_year: number | null;
+      language: string;
+      audio_tracks_count: number;
+      vocal_track_idx: number;
+      accompaniment_track_idx: number | null;
+      quality_score: number;
+    };
+
+    const mapRow = (r: OpsSearchRow): AdminOpsSongItem => ({
+      id: r.id,
+      title: r.title,
+      displayArtists: r.display_artists || (Array.isArray(r.artist_names) && r.artist_names.length > 0 ? r.artist_names.join(" / ") : r.primary_artist_name),
+      artistNames: Array.isArray(r.artist_names) && r.artist_names.length > 0 ? r.artist_names : [r.primary_artist_name],
+      relativePath: r.relative_path,
+      resolutionLabel: r.resolution_label || "SD",
+      versionType: r.version_type || "Official",
+      releaseYear: r.release_year,
+      language: r.language || "Unknown",
+      audioTracksCount: Number(r.audio_tracks_count) || 1,
+      vocalTrackIdx: Number.isInteger(r.vocal_track_idx) ? r.vocal_track_idx : 0,
+      accompanimentTrackIdx: Number.isInteger(r.accompaniment_track_idx) ? r.accompaniment_track_idx : null,
+      qualityScore: Number(r.quality_score) || 0,
+      isCurrentlyPlaying: currentSongId !== null && r.id === currentSongId
+    });
+
+    let currentPlaying: AdminOpsSongItem | null = null;
+    if (currentSongId) {
+      const curRes = await this.deps.pool.query<OpsSearchRow>(
+        `SELECT id, title, display_artists, primary_artist_name, artist_names, relative_path,
+                resolution_label, version_type, release_year, language,
+                audio_tracks_count, vocal_track_idx, accompaniment_track_idx, quality_score
+         FROM ktv_songs
+         WHERE id = $1 AND missing_at IS NULL
+         LIMIT 1`,
+        [currentSongId]
+      );
+      if (curRes.rows[0]) {
+        currentPlaying = mapRow(curRes.rows[0]);
+      }
+    }
+
+    const trimmed = query.trim().toLowerCase();
+    let listRes;
+    if (trimmed) {
+      const pattern = `%${trimmed}%`;
+      listRes = await this.deps.pool.query<OpsSearchRow>(
+        `SELECT id, title, display_artists, primary_artist_name, artist_names, relative_path,
+                resolution_label, version_type, release_year, language,
+                audio_tracks_count, vocal_track_idx, accompaniment_track_idx, quality_score
+         FROM ktv_songs
+         WHERE missing_at IS NULL
+           AND (
+             normalized_title LIKE $1
+             OR normalized_primary_artist_name LIKE $1
+             OR LOWER(COALESCE(display_artists, '')) LIKE $1
+             OR LOWER(COALESCE(title_initials, '')) LIKE $1
+             OR LOWER(COALESCE(file_name, '')) LIKE $1
+             OR EXISTS (SELECT 1 FROM unnest(artist_initials) ai WHERE LOWER(ai) LIKE $1)
+           )
+         ORDER BY (CASE WHEN id = $2 THEN 0 ELSE 1 END), request_count DESC, updated_at DESC
+         LIMIT $3`,
+        [pattern, currentSongId ?? "", boundedLimit]
+      );
+    } else {
+      listRes = await this.deps.pool.query<OpsSearchRow>(
+        `SELECT id, title, display_artists, primary_artist_name, artist_names, relative_path,
+                resolution_label, version_type, release_year, language,
+                audio_tracks_count, vocal_track_idx, accompaniment_track_idx, quality_score
+         FROM ktv_songs
+         WHERE missing_at IS NULL
+         ORDER BY (CASE WHEN id = $1 THEN 0 ELSE 1 END), updated_at DESC
+         LIMIT $2`,
+        [currentSongId ?? "", boundedLimit]
+      );
+    }
+
+    return {
+      currentPlaying,
+      songs: listRes.rows.map(mapRow)
     };
   }
 
@@ -686,4 +910,49 @@ function asRecord(value: unknown): value is Record<string, unknown> {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function normalizeArtistLookup(value: string): string {
+  return String(value ?? "")
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, " ");
+}
+
+function isIgnorableFolderJunk(name: string): boolean {
+  return name === ".DS_Store" || name === "Thumbs.db" || name.startsWith("._");
+}
+
+async function removeArtistFolderIfEmpty(artistDir: string, mediaRoot: string): Promise<string | null> {
+  if (!mediaRoot.trim()) {
+    return null;
+  }
+  const absRoot = resolve(mediaRoot);
+  const absDir = resolve(artistDir);
+  const rel = relative(absRoot, absDir);
+  // Never delete MEDIA_ROOT itself or anything outside MEDIA_ROOT
+  if (!rel || rel === "." || rel.startsWith("..")) {
+    return null;
+  }
+
+  try {
+    const entries = await readdir(absDir, { withFileTypes: true });
+    const realEntries = entries.filter((e) => !isIgnorableFolderJunk(e.name));
+    if (realEntries.length > 0) {
+      return null;
+    }
+
+    // Remove hidden OS junk files (e.g., .DS_Store) so rmdir succeeds
+    for (const junk of entries) {
+      if (junk.isFile() && isIgnorableFolderJunk(junk.name)) {
+        await unlink(join(absDir, junk.name)).catch(() => {});
+      }
+    }
+
+    await rmdir(absDir);
+    return absDir;
+  } catch {
+    return null;
+  }
 }

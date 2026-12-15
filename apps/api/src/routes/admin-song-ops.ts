@@ -1,8 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ApiConfig } from "../config.js";
+import { isAdminRequestAuthorized } from "../modules/admin/admin-auth.js";
 import { AdminSongOpsError, type AdminSongOpsService } from "../modules/admin/admin-song-ops-service.js";
+import type { NewSongsIngestService } from "../modules/ingest/new-songs-ingest-service.js";
 
 export interface AdminSongOpsRouteDependencies {
+  config?: ApiConfig | undefined;
   adminSongOps: AdminSongOpsService;
+  newSongsIngest?: NewSongsIngestService | undefined;
 }
 
 interface VerifyPinBody {
@@ -25,6 +30,62 @@ export async function registerAdminSongOpsRoutes(
       return;
     }
     await reply.send({ ok: true, pinRequired: result.pinRequired });
+  });
+
+  server.get<{ Querystring: { q?: string; limit?: string | number } }>("/admin/songs/ops-search", async (request, reply) => {
+    if (!(await ensureAdminPin(request, reply, dependencies))) {
+      return;
+    }
+    try {
+      const q = String(request.query.q ?? "");
+      const parsed = typeof request.query.limit === "number"
+        ? request.query.limit
+        : Number.parseInt(String(request.query.limit ?? ""), 10);
+      const limit = Number.isFinite(parsed) ? parsed : 30;
+      const result = await dependencies.adminSongOps.searchSongsForOps(q, limit);
+      await reply.send(result);
+    } catch (err) {
+      await handleAdminOpsError(reply, err);
+    }
+  });
+
+  server.get("/admin/ingest/new-songs/status", async (request, reply) => {
+    if (!(await ensureAdminPin(request, reply, dependencies))) {
+      return;
+    }
+    if (!dependencies.newSongsIngest) {
+      await reply.code(503).send({ code: "INGEST_UNAVAILABLE", message: "New songs ingest service unavailable" });
+      return;
+    }
+    await reply.send(await dependencies.newSongsIngest.getStatus());
+  });
+
+  server.get("/admin/ingest/new-songs/preview", async (request, reply) => {
+    if (!(await ensureAdminPin(request, reply, dependencies))) {
+      return;
+    }
+    if (!dependencies.newSongsIngest) {
+      await reply.code(503).send({ code: "INGEST_UNAVAILABLE", message: "New songs ingest service unavailable" });
+      return;
+    }
+    await reply.send(await dependencies.newSongsIngest.previewPendingFiles());
+  });
+
+  server.post<{ Body: { dryRun?: boolean } }>("/admin/ingest/new-songs/start", async (request, reply) => {
+    if (!(await ensureAdminPin(request, reply, dependencies))) {
+      return;
+    }
+    if (!dependencies.newSongsIngest) {
+      await reply.code(503).send({ code: "INGEST_UNAVAILABLE", message: "New songs ingest service unavailable" });
+      return;
+    }
+    try {
+      const dryRun = Boolean(request.body?.dryRun);
+      const result = await dependencies.newSongsIngest.startIngest({ dryRun });
+      await reply.code(result.started ? 202 : 200).send(result);
+    } catch (err) {
+      await handleAdminOpsError(reply, err);
+    }
   });
 
   server.delete<{ Params: { songId: string } }>("/admin/songs/:songId", async (request, reply) => {
@@ -92,6 +153,9 @@ async function ensureAdminPin(
   reply: FastifyReply,
   dependencies: AdminSongOpsRouteDependencies
 ): Promise<boolean> {
+  if (dependencies.config && isAdminRequestAuthorized(dependencies.config, request)) {
+    return true;
+  }
   const check = dependencies.adminSongOps.verifyPin(readPinFromRequest(request));
   if (!check.ok) {
     await reply.code(401).send({

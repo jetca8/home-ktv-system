@@ -1,6 +1,16 @@
 import { parseMediaPathMappings, type MediaPathMapping } from "./modules/assets/media-path-mapping.js";
 export interface ApiConfig {
   adminPin?: string;
+  newSongsDir?: string;
+  needsReviewDir?: string;
+  duplicateLowDir?: string;
+  geminiApiKey?: string;
+  geminiModels?: readonly string[];
+  acrcloudHost?: string;
+  acrcloudAccessKey?: string;
+  acrcloudSecretKey?: string;
+  acrcloudRequestLimit?: number;
+  audioRecognitionOrder?: readonly string[];
   corsAllowedOrigins: readonly string[];
   databaseUrl: string;
   controllerBaseUrl?: string;
@@ -60,7 +70,17 @@ function readList(value: string | undefined): string[] {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
   return {
-    adminPin: readString(env.ADMIN_PIN),
+    adminPin: readString(env.ADMIN_PASSWORD) || readString(env.ADMIN_PIN),
+    newSongsDir: readString(env.NEW_SONGS_DIR),
+    needsReviewDir: readString(env.NEEDS_REVIEW_DIR),
+    duplicateLowDir: readString(env.DUPLICATE_LOW_DIR),
+    geminiApiKey: readString(env.GEMINI_API_KEY),
+    geminiModels: readList(env.GEMINI_MODELS),
+    acrcloudHost: readString(env.ACRCLOUD_HOST),
+    acrcloudAccessKey: readString(env.ACRCLOUD_ACCESS_KEY),
+    acrcloudSecretKey: readString(env.ACRCLOUD_SECRET_KEY),
+    acrcloudRequestLimit: readPositiveInteger(env.ACRCLOUD_REQUEST_LIMIT, 1000),
+    audioRecognitionOrder: readList(env.AUDIO_RECOGNITION_ORDER),
     corsAllowedOrigins: readList(env.CORS_ALLOWED_ORIGINS),
     databaseUrl: readString(env.DATABASE_URL),
     controllerBaseUrl: readString(env.CONTROLLER_BASE_URL),
@@ -82,6 +102,16 @@ export function normalizeApiConfig(config: ApiConfigInput): ApiConfig {
   return {
     ...config,
     adminPin: config.adminPin ?? "",
+    newSongsDir: config.newSongsDir ?? "",
+    needsReviewDir: config.needsReviewDir ?? "",
+    duplicateLowDir: config.duplicateLowDir ?? "",
+    geminiApiKey: config.geminiApiKey ?? "",
+    geminiModels: config.geminiModels ?? [],
+    acrcloudHost: config.acrcloudHost ?? "",
+    acrcloudAccessKey: config.acrcloudAccessKey ?? "",
+    acrcloudSecretKey: config.acrcloudSecretKey ?? "",
+    acrcloudRequestLimit: config.acrcloudRequestLimit ?? 1000,
+    audioRecognitionOrder: config.audioRecognitionOrder ?? [],
     mediaPathMappings: config.mediaPathMappings ?? [],
     onlineDemoReadyAssetId: config.onlineDemoReadyAssetId ?? "",
     onlineProviderIds: config.onlineProviderIds ?? [],

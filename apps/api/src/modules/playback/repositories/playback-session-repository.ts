@@ -284,7 +284,10 @@ export class PgPlaybackSessionRepository implements PlaybackSessionRepository {
              WHEN $3 = 'playing' THEN COALESCE(media_started_at, now())
              ELSE media_started_at
            END,
-           playback_version = playback_version + 1,
+           playback_version = CASE
+             WHEN $3 = 'loading' AND player_state = 'loading' THEN playback_version
+             ELSE playback_version + 1
+           END,
            playback_updated_at = now()
        WHERE id = $1
          AND current_queue_entry_id = $2

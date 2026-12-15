@@ -1150,6 +1150,50 @@ function ControlScreen({
           <p className="eyebrow">{t("current.eyebrow")}</p>
           <h2>{current?.currentQueueEntryPreview.songTitle ?? t("current.waiting")}</h2>
           <p>{current?.currentQueueEntryPreview.artistName ?? t("current.emptyQueue")}</p>
+          {(() => {
+            if (!current) return null;
+            const currentQueueEntry = snapshot?.queue.find((entry) => entry.queueEntryId === current.queueEntryId);
+            const currentRequester =
+              previewRequesterName(current.currentQueueEntryPreview) ??
+              (currentQueueEntry
+                ? currentQueueEntry.requestedByName?.trim() ||
+                  currentQueueEntry.requestedByUserPhone?.trim() ||
+                  currentQueueEntry.requestedBy?.trim() ||
+                  null
+                : null);
+            const nextPreview = current.nextQueueEntryPreview ?? null;
+            const nextQueueEntry = nextPreview
+              ? snapshot?.queue.find((entry) => entry.queueEntryId === nextPreview.queueEntryId)
+              : undefined;
+            const nextRequester =
+              previewRequesterName(nextPreview) ??
+              (nextQueueEntry
+                ? nextQueueEntry.requestedByName?.trim() ||
+                  nextQueueEntry.requestedByUserPhone?.trim() ||
+                  nextQueueEntry.requestedBy?.trim() ||
+                  null
+                : null);
+
+            return (
+              <>
+                {currentRequester ? (
+                  <p className="current-requester">{t("queue.requestedBy", { name: currentRequester })}</p>
+                ) : null}
+                {nextPreview ? (
+                  <div className="next-song-banner" aria-label={t("current.nextAria")}>
+                    <span className="next-song-banner__label">{t("current.nextLabel")}</span>
+                    <span className="next-song-banner__song">
+                      {nextPreview.songTitle}
+                      {nextPreview.artistName?.trim() ? ` - ${nextPreview.artistName.trim()}` : ""}
+                    </span>
+                    {nextRequester ? (
+                      <span className="next-song-banner__requester">· {t("queue.requestedBy", { name: nextRequester })}</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            );
+          })()}
         </div>
         <div className="current-meta">
           <span className="playback-state-chip">{playbackLabel}</span>
@@ -1524,6 +1568,8 @@ function SearchNasSongRows({
                 <span>{version.sizeBytes == null ? t("search.unknownSize") : formatFileSize(version.sizeBytes)}</span>
                 {version.audioTrackCount === 1 ? (
                   <span className="single-track-badge">{t("search.singleAudioTrackSource")}</span>
+                ) : (version.audioTrackCount ?? 0) >= 2 || version.isKtv ? (
+                  <span className="multi-track-badge">{t("search.multiAudioTrackSource")}</span>
                 ) : null}
               </div>
             </div>
@@ -1755,7 +1801,14 @@ function DiscoverySongRow({
       </div>
       <div className="result-main">
         <strong>{song.title}</strong>
-        <p>{song.artistName}</p>
+        <div className="discovery-row-meta">
+          <p>{song.artistName}</p>
+          {primaryVersion?.audioTrackCount === 1 ? (
+            <span className="single-track-badge discovery-track-badge">{t("track.single")}</span>
+          ) : (primaryVersion?.audioTrackCount ?? 0) >= 2 || primaryVersion?.isKtv ? (
+            <span className="multi-track-badge discovery-track-badge">{t("track.multi")}</span>
+          ) : null}
+        </div>
       </div>
       <button
         className="primary-button add-circle-button"
@@ -1876,4 +1929,15 @@ function indexedVersionButtonLabel(
     return version.disabledLabel ?? t("search.indexedUnreadable");
   }
   return version.disabledLabel ?? t("search.indexedStale");
+}
+
+
+function previewRequesterName(
+  preview: { requestedByName?: string | null; requestedByUserPhone?: string | null } | null | undefined
+): string | null {
+  if (!preview) {
+    return null;
+  }
+  const value = preview.requestedByName?.trim() || preview.requestedByUserPhone?.trim() || "";
+  return value || null;
 }

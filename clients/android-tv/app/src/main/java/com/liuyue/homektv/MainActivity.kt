@@ -627,7 +627,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(248, 250, 252))
             includeFontPadding = false
-            maxWidth = dp(400)
+            maxWidth = dp(540)
             ellipsize = TextUtils.TruncateAt.END
             setSingleLine(true)
         }
@@ -641,7 +641,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(148, 163, 184))
             includeFontPadding = false
-            maxWidth = dp(400)
+            maxWidth = dp(540)
             ellipsize = TextUtils.TruncateAt.END
             setSingleLine(true)
         }
@@ -1099,6 +1099,7 @@ class MainActivity : Activity() {
             selectedTrackRef = if (trackRefChanged) incoming.selectedTrackRef else current.selectedTrackRef,
         )
         activeTarget = updated
+        renderRequester(updated.currentQueueEntryPreview.requestedByName ?: updated.currentQueueEntryPreview.requestedByUserPhone)
         renderNowPlayingOsd(updated)
 
         if (trackRefChanged) {
@@ -1147,7 +1148,7 @@ class MainActivity : Activity() {
         trackSelectAttemptCount = 0
         currentSampleIndex = -1
         nextSampleButton.visibility = View.GONE
-        renderRequester(target.currentQueueEntryPreview.requestedByName)
+        renderRequester(target.currentQueueEntryPreview.requestedByName ?: target.currentQueueEntryPreview.requestedByUserPhone)
         renderNowPlayingOsd(target)
         renderPairingOverlay(TvPairingOverlayState.from(roomModeActive = true, snapshot = latestSnapshot))
         playUrl(target.playbackUrl, target = target)
@@ -1162,7 +1163,7 @@ class MainActivity : Activity() {
     private fun playUrl(url: String, sample: DemoMediaSample? = null, target: PlaybackTarget? = null) {
         roomHandler.removeCallbacks(verifyTrackSelectionRunnable)
         currentMediaUrl = url
-        renderRequester(target?.currentQueueEntryPreview?.requestedByName)
+        renderRequester(target?.currentQueueEntryPreview?.requestedByName ?: target?.currentQueueEntryPreview?.requestedByUserPhone)
         renderNowPlayingOsd(target)
         revealPlaybackHud(autoFade = false)
         setStatus("正在打开媒体")
@@ -1865,14 +1866,11 @@ class MainActivity : Activity() {
             return
         }
 
-        val currentPreview = target.currentQueueEntryPreview
-        val artistSuffix = currentPreview.artistName.trim().takeIf { it.isNotEmpty() }?.let { " - $it" }.orEmpty()
-        nowPlayingSongText.text = "正在唱 · ${currentPreview.songTitle}$artistSuffix"
+        nowPlayingSongText.text = formatNowPlayingOsdLine("正在唱", target.currentQueueEntryPreview)
 
         val nextPreview = target.nextQueueEntryPreview
         nextSongText.text = if (nextPreview != null) {
-            val nextArtist = nextPreview.artistName.trim().takeIf { it.isNotEmpty() }?.let { " - $it" }.orEmpty()
-            "下一首 · ${nextPreview.songTitle}$nextArtist"
+            formatNowPlayingOsdLine("下一首", nextPreview)
         } else {
             "下一首 · 暂无排队"
         }
