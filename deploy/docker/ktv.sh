@@ -12,12 +12,12 @@ usage() {
 Usage: bash deploy/docker/ktv.sh <command> [service]
 
 Commands:
-  setup       Create .env and runtime directories
+  setup       Create deploy/docker/.env and host data directories
   pull        git pull --ff-only
   build       Build Docker images
-  start       Start services
-  restart     Restart services
-  status      Show service status
+  start       Build and start all containers in background
+  restart     Rebuild and recreate all containers
+  status      Show container status
   logs [svc]  Follow logs for all services or one service
   doctor      Run deployment self-checks
   probe-index Probe indexed KTV media technical metadata inside the API container
@@ -42,11 +42,11 @@ ensure_env() {
 }
 
 setup() {
-  mkdir -p "${SCRIPT_DIR}" "${ROOT_DIR}/runtime/media" "${ROOT_DIR}/runtime/nas/KTV歌曲"
+  mkdir -p "${SCRIPT_DIR}"
   if [[ ! -f "${ENV_FILE}" ]]; then
     cp "${EXAMPLE_ENV}" "${ENV_FILE}"
     echo "Created ${ENV_FILE}"
-    echo "Edit it before starting services."
+    echo "Edit ${ENV_FILE} (ADMIN_PASSWORD, GEMINI_API_KEY, ACRCLOUD_*) before starting services."
   else
     echo "${ENV_FILE} already exists"
   fi

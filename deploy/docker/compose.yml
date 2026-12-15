@@ -9,7 +9,7 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - ${POSTGRES_DATA_HOST_PATH:-../../runtime/pgdata}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ktv} -d ${POSTGRES_DB:-home_ktv}"]
       interval: 5s
@@ -26,22 +26,37 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgres://ktv:ktv@postgres:5432/home_ktv}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:4000}
-      CONTROLLER_BASE_URL: ${CONTROLLER_BASE_URL:-http://127.0.0.1:5176}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://127.0.0.1:5174,http://127.0.0.1:5176}
-      MEDIA_ROOT: ${DOCKER_MEDIA_ROOT:-/data/home-ktv-media}
-      MEDIA_PATH_MAPPINGS: ${DOCKER_MEDIA_PATH_MAPPINGS:-/mnt/nas/KTV歌曲=/nas/KTV歌曲}
-      LLM_API_BASE_URL: ${LLM_API_BASE_URL:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL: ${LLM_MODEL:-}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.21:4000}
+      CONTROLLER_BASE_URL: ${CONTROLLER_BASE_URL:-http://192.168.1.21:5176}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://192.168.1.21:5174,http://192.168.1.21:5176,http://192.168.1.21:5173}
       TV_ROOM_SLUG: ${TV_ROOM_SLUG:-living-room}
       HOST: 0.0.0.0
       PORT: 4000
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PIN: ${ADMIN_PIN:-}
+      MEDIA_ROOT: ${DOCKER_MEDIA_ROOT:-/mnt/ktv/已整理_HD精选}
+      MEDIA_PATH_MAPPINGS: ${DOCKER_MEDIA_PATH_MAPPINGS:-}
+      NEW_SONGS_DIR: ${DOCKER_NEW_SONGS_DIR:-/mnt/ktv/new_songs}
+      RECYCLE_BIN_DIR: ${DOCKER_RECYCLE_BIN_DIR:-/mnt/ktv/_Deleted_RecycleBin}
+      NEEDS_REVIEW_DIR: ${DOCKER_NEEDS_REVIEW_DIR:-/mnt/ktv/_待处理_歌名不确定}
+      DUPLICATE_LOW_DIR: ${DOCKER_DUPLICATE_LOW_DIR:-/mnt/ktv/_待处理_同名低画质或重复}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODELS: ${GEMINI_MODELS:-gemini-2.5-flash,gemini-2.5-pro}
+      ACRCLOUD_HOST: ${ACRCLOUD_HOST:-}
+      ACRCLOUD_ACCESS_KEY: ${ACRCLOUD_ACCESS_KEY:-}
+      ACRCLOUD_SECRET_KEY: ${ACRCLOUD_SECRET_KEY:-}
+      ACRCLOUD_REQUEST_LIMIT: ${ACRCLOUD_REQUEST_LIMIT:-1000}
+      AUDIO_RECOGNITION_ORDER: ${AUDIO_RECOGNITION_ORDER:-acrcloud,gemini}
+      INGEST_TEXT_BATCH_SIZE: ${INGEST_TEXT_BATCH_SIZE:-50}
+      LLM_API_BASE_URL: ${LLM_API_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      NETEASE_CLOUD_MUSIC_API_BASE_URL: ${NETEASE_CLOUD_MUSIC_API_BASE_URL:-}
     ports:
       - "${API_PORT:-4000}:4000"
     volumes:
-      - ${KTV_MEDIA_HOST_PATH:-../../runtime/media}:${DOCKER_MEDIA_ROOT:-/data/home-ktv-media}
-      - ${KTV_NAS_HOST_PATH:-../../runtime/nas/KTV歌曲}:/nas/KTV歌曲:ro
+      - ${KTV_BASE_HOST_PATH:-/mnt/data_pool/data/KTV}:/mnt/ktv
+      - ${KTV_MEDIA_HOST_PATH:-../../runtime/media}:/data/home-ktv-media
 
   admin:
     build:
@@ -50,7 +65,7 @@ services:
       args:
         APP_FILTER: "@home-ktv/admin"
         APP_DIR: "apps/admin"
-        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:4000}
+        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.21:4000}
     restart: unless-stopped
     depends_on:
       - api
@@ -64,7 +79,7 @@ services:
       args:
         APP_FILTER: "@home-ktv/controller"
         APP_DIR: "apps/controller"
-        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:4000}
+        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.21:4000}
     restart: unless-stopped
     depends_on:
       - api
@@ -78,12 +93,9 @@ services:
       args:
         APP_FILTER: "@home-ktv/tv-web"
         APP_DIR: "apps/tv-web"
-        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://127.0.0.1:4000}
+        VITE_API_BASE_URL: ${PUBLIC_BASE_URL:-http://192.168.1.21:4000}
     restart: unless-stopped
     depends_on:
       - api
     ports:
       - "${TV_WEB_PORT:-5173}:80"
-
-volumes:
-  postgres-data:
