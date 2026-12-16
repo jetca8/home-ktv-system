@@ -378,14 +378,20 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
          ) AS artist(artist_name)
          WHERE s.missing_at IS NULL
        )
-       SELECT artist_name AS artist_id,
-              artist_name,
-              count(DISTINCT song_id)::int AS song_count,
-              coalesce(sum(request_count), 0)::int AS play_count
-       FROM song_artists
-       WHERE length(trim(artist_name)) > 0
-       GROUP BY artist_name
-       ORDER BY song_count DESC, play_count DESC, artist_name ASC
+       SELECT sa.artist_name AS artist_id,
+              sa.artist_name,
+              count(DISTINCT sa.song_id)::int AS song_count,
+              coalesce(sum(sa.request_count), 0)::int AS play_count
+       FROM song_artists sa
+       LEFT JOIN ktv_artists ka ON ka.normalized_name = lower(trim(sa.artist_name))
+       WHERE length(trim(sa.artist_name)) > 0
+       GROUP BY sa.artist_name
+       ORDER BY coalesce(max(ka.popularity_score), 0) DESC,
+                coalesce(min(ka.popularity_tier), 5) ASC,
+                coalesce(max(ka.ai_popularity_score), 0) DESC,
+                song_count DESC,
+                play_count DESC,
+                sa.artist_name ASC
        LIMIT 60`
     );
 
@@ -438,7 +444,7 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
               0::int AS play_count
        FROM ktv_artists a
        WHERE ${conditions.join(" AND ")}
-       ORDER BY a.song_count DESC, a.name ASC
+       ORDER BY a.popularity_score DESC, a.popularity_tier ASC, a.ai_popularity_score DESC, a.song_count DESC, a.name ASC
        LIMIT ${limitParam} OFFSET ${offsetParam}`,
       values
     );

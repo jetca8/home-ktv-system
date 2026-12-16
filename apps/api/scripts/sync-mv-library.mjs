@@ -174,8 +174,18 @@ function parseFilenameFallback(fileName) {
 function loadSqliteData(sqlitePath) {
   const sqlite = new DatabaseSync(sqlitePath, { readOnly: true });
   try {
+    const artistCols = new Set(
+      sqlite.prepare("PRAGMA table_info(artists)").all().map((col) => String(col.name || "").toLowerCase())
+    );
+    const popScoreExpr = artistCols.has("popularity_score") ? "COALESCE(popularity_score, 0)" : "0";
+    const aiScoreExpr = artistCols.has("ai_popularity_score") ? "COALESCE(ai_popularity_score, 0)" : "0";
+    const popTierExpr = artistCols.has("popularity_tier") ? "COALESCE(popularity_tier, 5)" : "5";
+
     const artists = sqlite.prepare(`
-      SELECT id, name, pinyin_initial, pinyin_short, region, artist_type
+      SELECT id, name, pinyin_initial, pinyin_short, region, artist_type,
+             ${popScoreExpr} AS popularity_score,
+             ${aiScoreExpr} AS ai_popularity_score,
+             ${popTierExpr} AS popularity_tier
       FROM artists
     `).all();
 
@@ -420,9 +430,11 @@ async function syncArtists(pgClient, artists, songCountByArtistName) {
         `
         INSERT INTO ktv_artists (
           id, name, normalized_name, pinyin_initial, pinyin_short,
-          region, artist_type, song_count, updated_at
+          region, artist_type, song_count,
+          popularity_score, ai_popularity_score, popularity_tier,
+          updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           normalized_name = EXCLUDED.normalized_name,
@@ -431,6 +443,9 @@ async function syncArtists(pgClient, artists, songCountByArtistName) {
           region = EXCLUDED.region,
           artist_type = EXCLUDED.artist_type,
           song_count = EXCLUDED.song_count,
+          popularity_score = EXCLUDED.popularity_score,
+          ai_popularity_score = EXCLUDED.ai_popularity_score,
+          popularity_tier = EXCLUDED.popularity_tier,
           updated_at = now()
         `,
         [
@@ -441,7 +456,10 @@ async function syncArtists(pgClient, artists, songCountByArtistName) {
           normalizeText(a.pinyin_short || ""),
           cleanOptionalText(a.region),
           cleanOptionalText(a.artist_type),
-          count
+          count,
+          Number.isFinite(Number(a.popularity_score)) ? Number(a.popularity_score) : 0,
+          Number.isFinite(Number(a.ai_popularity_score)) ? Math.trunc(Number(a.ai_popularity_score)) : 0,
+          Number.isFinite(Number(a.popularity_tier)) ? Math.trunc(Number(a.popularity_tier)) : 5
         ]
       );
     }
