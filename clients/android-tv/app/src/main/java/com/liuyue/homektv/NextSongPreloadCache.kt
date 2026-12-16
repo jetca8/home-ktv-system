@@ -93,9 +93,9 @@ class NextSongPreloadCache(
             serverSocket = socket
             proxyPort = socket.localPort
             proxyExecutor.execute { acceptLoop(socket) }
-            Log.i(TAG, "Loopback media range proxy listening on 127.0.0.1:$proxyPort")
+            logInfo("Loopback media range proxy listening on 127.0.0.1:$proxyPort")
         }.onFailure { error ->
-            Log.w(TAG, "Failed to start loopback proxy, falling back to direct URL: ${error.message}")
+            logWarn("Failed to start loopback proxy, falling back to direct URL: ${error.message}")
         }
     }
 
@@ -130,7 +130,7 @@ class NextSongPreloadCache(
         val nextKey = buildKey(preview.queueEntryId, nextUrl)
         val previous = desiredSpecRef.getAndSet(PrefetchSpec(key = nextKey, url = nextUrl, title = preview.songTitle))
         if (previous != null && previous.key != nextKey) {
-            Log.i(TAG, "Next queue song changed (${previous.title} -> ${preview.songTitle}), cancelling old preload")
+            logInfo("Next queue song changed (${previous.title} -> ${preview.songTitle}), cancelling old preload")
             cancelActivePrefetch("next_song_promoted_or_changed")
             evictOtherEntries(keepKey = nextKey)
         }
@@ -167,7 +167,7 @@ class NextSongPreloadCache(
         activePrefetchKeyRef.set(null)
         val call = activeCallRef.getAndSet(null)
         if (call != null && !call.isCanceled()) {
-            Log.i(TAG, "Cancelling in-flight preload ($reason)")
+            logInfo("Cancelling in-flight preload ($reason)")
             runCatching { call.cancel() }
         }
     }
@@ -208,7 +208,7 @@ class NextSongPreloadCache(
 
             probeCall.execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) {
-                    Log.w(TAG, "Preload probe failed HTTP ${resp.code} for ${spec.title}")
+                    logWarn("Preload probe failed HTTP ${resp.code} for ${spec.title}")
                     return
                 }
                 contentType = resp.header("Content-Type") ?: contentType
@@ -247,11 +247,11 @@ class NextSongPreloadCache(
             val downloadCall = client.newCall(downloadReq)
             activeCallRef.set(downloadCall)
 
-            Log.i(TAG, "Start preloading next song '${spec.title}' head ${targetBytes / 1024}KB (total=${if (totalBytes > 0) "${totalBytes / 1024}KB" else "unknown"})")
+            logInfo("Start preloading next song '${spec.title}' head ${targetBytes / 1024}KB (total=${if (totalBytes > 0) "${totalBytes / 1024}KB" else "unknown"})")
 
             downloadCall.execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 206) {
-                    Log.w(TAG, "Preload download HTTP ${resp.code} for ${spec.title}")
+                    logWarn("Preload download HTTP ${resp.code} for ${spec.title}")
                     entries.remove(spec.key)
                     targetFile.delete()
                     return
@@ -276,12 +276,12 @@ class NextSongPreloadCache(
                     if (closed.get() || desiredSpecRef.get()?.key != spec.key) {
                         entries.remove(spec.key)
                         targetFile.delete()
-                        Log.i(TAG, "Discarded cancelled preload for '${spec.title}'")
+                        logInfo("Discarded cancelled preload for '${spec.title}'")
                         return
                     }
 
                     entry.complete = true
-                    Log.i(TAG, "Preloaded '${spec.title}' ready: ${entry.cachedBytes / 1024}KB cached")
+                    logInfo("Preloaded '${spec.title}' ready: ${entry.cachedBytes / 1024}KB cached")
                 }
             }
         } catch (e: Exception) {
@@ -289,7 +289,7 @@ class NextSongPreloadCache(
                 entries.remove(spec.key)
                 runCatching { targetFile.delete() }
             } else {
-                Log.w(TAG, "Preload interrupted for '${spec.title}': ${e.message}")
+                logWarn("Preload interrupted for '${spec.title}': ${e.message}")
             }
         } finally {
             activeCallRef.set(null)
@@ -517,6 +517,14 @@ class NextSongPreloadCache(
         prefetchExecutor.shutdownNow()
         proxyExecutor.shutdownNow()
         evictOtherEntries(keepKey = null)
+    }
+
+    private fun logInfo(message: String) {
+        runCatching { Log.i(TAG, message) }
+    }
+
+    private fun logWarn(message: String) {
+        runCatching { Log.w(TAG, message) }
     }
 
     companion object {
