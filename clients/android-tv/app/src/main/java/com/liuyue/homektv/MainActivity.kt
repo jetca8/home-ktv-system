@@ -2832,6 +2832,7 @@ class MainActivity : Activity() {
         private const val PLAYBACK_ERROR_RECOVERY_REWIND_MS = 1_500L
         private const val TRACK_SELECT_VERIFY_DELAY_MS = 350L
         private const val MAX_TRACK_SELECT_ATTEMPTS = 5
+        private const val IDLE_PREFETCH_START_DELAY_MS = 4_000L
     }
 }
 
