@@ -303,7 +303,17 @@ class NextSongPreloadCache(
         while (!closed.get() && !server.isClosed) {
             val clientSocket = runCatching { server.accept() }.getOrNull() ?: break
             proxyExecutor.execute {
-                handleProxyClient(clientSocket)
+                runCatching {
+                    handleProxyClient(clientSocket)
+                }.onFailure { error ->
+                    val msg = error.message.orEmpty()
+                    if (!msg.contains("Broken pipe", ignoreCase = true) &&
+                        !msg.contains("Connection reset", ignoreCase = true) &&
+                        !msg.contains("Socket closed", ignoreCase = true)
+                    ) {
+                        logWarn("Loopback proxy client closed with error: $msg")
+                    }
+                }
             }
         }
     }
