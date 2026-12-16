@@ -4,12 +4,12 @@ const val DEFAULT_ROOM_VOLUME_PERCENT = 50
 
 data class QueueEntryPreview(
     val queueEntryId: String,
-    val assetId: String? = null,
     val songTitle: String,
     val artistName: String,
-    val playbackUrl: String? = null,
     val requestedByUserPhone: String? = null,
     val requestedByName: String? = null,
+    val playbackUrl: String? = null,
+    val assetId: String? = null,
 )
 
 data class TrackRef(
