@@ -77,14 +77,15 @@ async function buildSourcePlaybackTarget(input: BuildPlaybackTargetInput & {
     switchFamily: switchFamilyForPlayableMedia(asset),
     playbackProfile: asset.playbackProfile,
     selectedTrackRef: selectedTrackRefForPlayableMedia(asset, effectiveVocalMode),
-    nextQueueEntryPreview: await buildNextQueueEntryPreview(input.room, input.nextQueueEntryId, input.repositories)
+    nextQueueEntryPreview: await buildNextQueueEntryPreview(input.room, input.nextQueueEntryId, input.repositories, input.mediaGateway)
   };
 }
 
 async function buildNextQueueEntryPreview(
   _room: Room,
   nextQueueEntryId: string | null,
-  repositories: BuildPlaybackTargetRepositories
+  repositories: BuildPlaybackTargetRepositories,
+  mediaGateway?: Pick<MediaGateway, "createPlaybackUrl">
 ): Promise<QueueEntryPreview | null> {
   if (!nextQueueEntryId) {
     return null;
@@ -99,9 +100,13 @@ async function buildNextQueueEntryPreview(
     return null;
   }
 
-  const nextAsset = await repositories.playableMedia.findPlayableBySource(sourceRefFromQueueEntry(nextQueueEntry));
+  const source = sourceRefFromQueueEntry(nextQueueEntry);
+  const nextAsset = await repositories.playableMedia.findPlayableBySource(source);
   if (nextAsset) {
-    return queuePreviewFromPlayableMedia(nextQueueEntry, nextAsset);
+    return {
+      ...queuePreviewFromPlayableMedia(nextQueueEntry, nextAsset),
+      playbackUrl: mediaGateway ? mediaGateway.createPlaybackUrl(source) : null
+    };
   }
 
   return null;

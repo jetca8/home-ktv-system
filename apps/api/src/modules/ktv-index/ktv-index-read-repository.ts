@@ -887,26 +887,255 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
   // }
 
   private async queryIndexedRows(input: SearchKtvIndexedSongsInput): Promise<IndexedSearchRow[]> {
-    const normalizedQuery = normalizeSearchText(input.query);
-    const likeQuery = `%${normalizedQuery}%`;
-    const prefixQuery = `${normalizedQuery}%`;
-    const tagQuery = `%${input.query.trim()}%`;
-    const limit = Math.min(500, Math.max(1, input.limit ?? 20));
+    const rawTrimmed = input.query.trim();
+    const rawTokens = rawTrimmed.length > 0 ? rawTrimmed.split(/\s+/u).filter(Boolean) : [];
+    const tokens = rawTokens
+      .map((raw) => ({
+        raw,
+        normalized: normalizeSearchText(raw)
+      }))
+      .filter((token) => token.normalized.length > 0);
+
+    const normalizedQuery = normalizeSearchText(rawTrimmed);
+    const limit = Math.min(500, Math.max(1, input.limit ?? 50));
     const offset = Math.max(0, Math.trunc(input.offset ?? 0));
 
-    const values: unknown[] = [normalizedQuery, likeQuery, tagQuery, prefixQuery];
+    const similarityThresholdRaw = process.env.SEARCH_SIMILARITY_THRESHOLD;
+    const parsedSimilarity =
+      similarityThresholdRaw !== undefined && similarityThresholdRaw.trim() !== ""
+        ? Number.parseFloat(similarityThresholdRaw.trim())
+        : 0.25;
+    const similarityThreshold = Number.isFinite(parsedSimilarity)
+      ? Math.min(1, Math.max(0, parsedSimilarity))
+      : 0.25;
+    const enableSimilarity = similarityThreshold < 1;
+
+    const values: unknown[] = [];
+    const pushParam = (value: unknown): string => {
+      values.push(value);
+      return `$${values.length}`;
+    };
+    const isAsciiToken = (value: string): boolean => /^[a-z0-9]+$/u.test(value);
+
+    const buildTokenPredicates = (token: { raw: string; normalized: string }) => {
+      const ascii = isAsciiToken(token.normalized);
+      if (ascii) {
+        const pExact = pushParam(token.normalized);
+        const titleExact = `s.normalized_title = ${pExact}`;
+        const titleInitialsExact = `lower(s.title_initials) = ${pExact}`;
+        const artistExact = `(s.normalized_primary_artist_name = ${pExact} OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = ${pExact}))`;
+        const artistInitialsExact = `EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE lower(ai.val) = ${pExact})`;
+
+        let titleWord: string | null = null;
+        let artistWord: string | null = null;
+        if (token.normalized.length >= 3) {
+          const pWordRegex = pushParam(`\\m${token.normalized}\\M`);
+          titleWord = `s.title ~* ${pWordRegex}`;
+          artistWord = `(s.primary_artist_name ~* ${pWordRegex} OR coalesce(s.display_artists, '') ~* ${pWordRegex})`;
+        }
+
+        const titleAnyExact = `(${titleExact} OR ${titleInitialsExact})`;
+        const artistAnyExact = `(${artistExact} OR ${artistInitialsExact})`;
+        const titleMatch = titleWord ? `(${titleAnyExact} OR ${titleWord})` : titleAnyExact;
+        const artistMatch = artistWord ? `(${artistAnyExact} OR ${artistWord})` : artistAnyExact;
+
+        return {
+          ascii: true,
+          pExact,
+          titleExact,
+          titleInitialsExact,
+          artistExact,
+          artistInitialsExact,
+          titleAnyExact,
+          artistAnyExact,
+          titleWord,
+          artistWord,
+          titleMatch,
+          artistMatch,
+          styleLike: null as string | null
+        };
+      }
+
+      const pExact = pushParam(token.normalized);
+      const pRawExact = pushParam(token.raw);
+      const pLike = pushParam(`%${token.normalized}%`);
+      const pRawLike = pushParam(`%${token.raw}%`);
+
+      const titleExact = `(s.normalized_title = ${pExact} OR lower(s.title) = lower(${pRawExact}))`;
+      const artistExact = `(s.normalized_primary_artist_name = ${pExact} OR lower(s.primary_artist_name) = lower(${pRawExact}) OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = ${pExact} OR lower(artist_name) = lower(${pRawExact})))`;
+      const titleMatch = `(s.normalized_title LIKE ${pLike} OR s.title ILIKE ${pRawLike})`;
+      const artistMatch = `(s.normalized_primary_artist_name LIKE ${pLike} OR coalesce(s.display_artists, '') ILIKE ${pRawLike} OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE ${pLike} OR artist_name ILIKE ${pRawLike}))`;
+      const styleLike = `EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE ${pLike} OR tag_name ILIKE ${pRawLike})`;
+
+      return {
+        ascii: false,
+        pExact,
+        titleExact,
+        titleInitialsExact: null as string | null,
+        artistExact,
+        artistInitialsExact: null as string | null,
+        titleAnyExact: titleExact,
+        artistAnyExact: artistExact,
+        titleWord: null as string | null,
+        artistWord: null as string | null,
+        titleMatch,
+        artistMatch,
+        styleLike
+      };
+    };
+
+    let scoreExpr = "1";
+    let matchReasonExpr = "'default'";
+    let searchWhere = "TRUE";
+
+    if (tokens.length === 1) {
+      const t = buildTokenPredicates(tokens[0]!);
+      if (t.ascii) {
+        const scoreClauses = [
+          `WHEN ${t.titleExact} THEN 100`,
+          `WHEN ${t.titleInitialsExact} THEN 98`,
+          `WHEN ${t.artistExact} THEN 94`,
+          `WHEN ${t.artistInitialsExact} THEN 92`
+        ];
+        const reasonClauses = [
+          `WHEN ${t.titleExact} THEN 'title'`,
+          `WHEN ${t.titleInitialsExact} THEN 'initials'`,
+          `WHEN ${t.artistExact} OR ${t.artistInitialsExact} THEN 'artist'`
+        ];
+        const whereClauses = [t.titleExact, t.titleInitialsExact!, t.artistExact, t.artistInitialsExact!];
+
+        if (t.titleWord && t.artistWord) {
+          scoreClauses.push(`WHEN ${t.titleWord} THEN 70`, `WHEN ${t.artistWord} THEN 65`);
+          reasonClauses.push(`WHEN ${t.titleWord} THEN 'normalized_title'`, `WHEN ${t.artistWord} THEN 'artist'`);
+          whereClauses.push(t.titleWord, t.artistWord);
+        }
+
+        scoreExpr = `CASE\n                ${scoreClauses.join("\n                ")}\n                ELSE 0\n              END`;
+        matchReasonExpr = `CASE\n                ${reasonClauses.join("\n                ")}\n                ELSE 'default'\n              END`;
+        searchWhere = `(${whereClauses.join(" OR ")})`;
+      } else {
+        const scoreClauses = [
+          `WHEN ${t.titleExact} THEN 100`,
+          `WHEN ${t.artistExact} THEN 94`,
+          `WHEN ${t.titleMatch} THEN 80`,
+          `WHEN ${t.artistMatch} THEN 75`,
+          `WHEN ${t.styleLike} THEN 40`
+        ];
+        const reasonClauses = [
+          `WHEN ${t.titleExact} THEN 'title'`,
+          `WHEN ${t.artistExact} THEN 'artist'`,
+          `WHEN ${t.titleMatch} THEN 'normalized_title'`,
+          `WHEN ${t.artistMatch} THEN 'artist'`,
+          `WHEN ${t.styleLike} THEN 'style'`
+        ];
+        const whereClauses = [t.titleExact, t.artistExact, t.titleMatch, t.artistMatch, t.styleLike!];
+
+        if (enableSimilarity) {
+          const pSim = pushParam(similarityThreshold);
+          const titleSim = `similarity(s.normalized_title, ${t.pExact}) > ${pSim}`;
+          scoreClauses.push(`WHEN ${titleSim} THEN 30`);
+          reasonClauses.push(`WHEN ${titleSim} THEN 'normalized_title'`);
+          whereClauses.push(titleSim);
+        }
+
+        scoreExpr = `CASE\n                ${scoreClauses.join("\n                ")}\n                ELSE 0\n              END`;
+        matchReasonExpr = `CASE\n                ${reasonClauses.join("\n                ")}\n                ELSE 'default'\n              END`;
+        searchWhere = `(${whereClauses.join(" OR ")})`;
+      }
+    } else if (tokens.length === 2) {
+      const t1 = buildTokenPredicates(tokens[0]!);
+      const t2 = buildTokenPredicates(tokens[1]!);
+      const pFullExact = pushParam(normalizedQuery);
+      const fullExactTitle = `s.normalized_title = ${pFullExact}`;
+
+      const exactCross = `((${t1.titleAnyExact} AND ${t2.artistAnyExact}) OR (${t2.titleAnyExact} AND ${t1.artistAnyExact}))`;
+      const generalCross = `((${t1.titleMatch} AND ${t2.artistMatch}) OR (${t2.titleMatch} AND ${t1.artistMatch}))`;
+
+      const scoreClauses = [
+        `WHEN ${exactCross} THEN 100`,
+        `WHEN ${fullExactTitle} THEN 99`,
+        `WHEN ${generalCross} THEN 92`
+      ];
+      const reasonClauses = [
+        `WHEN ${exactCross} THEN 'title'`,
+        `WHEN ${fullExactTitle} THEN 'title'`,
+        `WHEN ${generalCross} THEN 'normalized_title'`
+      ];
+      const whereClauses = [exactCross, fullExactTitle, generalCross];
+
+      if (t1.ascii && t2.ascii && tokens[0]!.normalized.length >= 2 && tokens[1]!.normalized.length >= 2) {
+        const pPhraseRegex = pushParam(`\\m${tokens[0]!.normalized}\\s+${tokens[1]!.normalized}\\M`);
+        const englishPhraseTitle = `s.title ~* ${pPhraseRegex}`;
+        scoreClauses.push(`WHEN ${englishPhraseTitle} THEN 75`);
+        reasonClauses.push(`WHEN ${englishPhraseTitle} THEN 'normalized_title'`);
+        whereClauses.push(englishPhraseTitle);
+      }
+
+      scoreExpr = `CASE\n                ${scoreClauses.join("\n                ")}\n                ELSE 0\n              END`;
+      matchReasonExpr = `CASE\n                ${reasonClauses.join("\n                ")}\n                ELSE 'default'\n              END`;
+      searchWhere = `(${whereClauses.join(" OR ")})`;
+    } else if (tokens.length >= 3) {
+      const pFullExact = pushParam(normalizedQuery);
+      const fullExactTitle = `s.normalized_title = ${pFullExact}`;
+      const allAscii = tokens.every((token) => isAsciiToken(token.normalized));
+
+      if (allAscii) {
+        const pPhraseRegex = pushParam(`\\m${tokens.map((token) => token.normalized).join("\\s+")}\\M`);
+        const phraseMatch = `(s.title ~* ${pPhraseRegex} OR coalesce(s.display_artists, s.primary_artist_name) ~* ${pPhraseRegex})`;
+        const allWordsMatch = tokens
+          .map((token) => {
+            const pWord = pushParam(`\\m${token.normalized}\\M`);
+            return `(s.title || ' ' || coalesce(s.display_artists, s.primary_artist_name)) ~* ${pWord}`;
+          })
+          .join(" AND ");
+
+        scoreExpr = `CASE
+                WHEN ${fullExactTitle} THEN 100
+                WHEN ${phraseMatch} THEN 90
+                WHEN (${allWordsMatch}) THEN 75
+                ELSE 0
+              END`;
+        matchReasonExpr = `CASE
+                WHEN ${fullExactTitle} THEN 'title'
+                WHEN ${phraseMatch} THEN 'normalized_title'
+                WHEN (${allWordsMatch}) THEN 'normalized_title'
+                ELSE 'default'
+              END`;
+        searchWhere = `(${fullExactTitle} OR ${phraseMatch} OR (${allWordsMatch}))`;
+      } else {
+        const tokenMatches = tokens.map((token) => {
+          const p = buildTokenPredicates(token);
+          return `(${p.titleMatch} OR ${p.artistMatch})`;
+        });
+        const allTokensMatch = tokenMatches.join(" AND ");
+        const scoreClauses = [`WHEN ${fullExactTitle} THEN 100`, `WHEN (${allTokensMatch}) THEN 85`];
+        const reasonClauses = [`WHEN ${fullExactTitle} THEN 'title'`, `WHEN (${allTokensMatch}) THEN 'normalized_title'`];
+        const whereClauses = [fullExactTitle, `(${allTokensMatch})`];
+
+        if (enableSimilarity) {
+          const pSim = pushParam(similarityThreshold);
+          const titleSim = `similarity(s.normalized_title, ${pFullExact}) > ${pSim}`;
+          scoreClauses.push(`WHEN ${titleSim} THEN 30`);
+          reasonClauses.push(`WHEN ${titleSim} THEN 'normalized_title'`);
+          whereClauses.push(titleSim);
+        }
+
+        scoreExpr = `CASE\n                ${scoreClauses.join("\n                ")}\n                ELSE 0\n              END`;
+        matchReasonExpr = `CASE\n                ${reasonClauses.join("\n                ")}\n                ELSE 'default'\n              END`;
+        searchWhere = `(${whereClauses.join(" OR ")})`;
+      }
+    }
+
     const extraConditions: string[] = [];
 
     const languageFilter = String(input.language ?? "").trim();
     if (languageFilter && languageFilter.toLowerCase() !== "all") {
-      values.push(languageFilter);
-      extraConditions.push(`s.language = $${values.length}`);
+      extraConditions.push(`s.language = ${pushParam(languageFilter)}`);
     }
 
     const decadeFilter = String(input.decade ?? "").trim();
     if (decadeFilter && decadeFilter.toLowerCase() !== "all") {
-      values.push(decadeFilter);
-      extraConditions.push(`s.decade = $${values.length}`);
+      extraConditions.push(`s.decade = ${pushParam(decadeFilter)}`);
     }
 
     if (input.chorusOnly) {
@@ -917,10 +1146,8 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
       extraConditions.push("s.audio_tracks_count >= 2");
     }
 
-    values.push(limit);
-    const limitParam = `$${values.length}`;
-    values.push(offset);
-    const offsetParam = `$${values.length}`;
+    const limitParam = pushParam(limit);
+    const offsetParam = pushParam(offset);
 
     const extraWhere = extraConditions.length > 0 ? `\n         AND ${extraConditions.join("\n         AND ")}` : "";
 
@@ -951,38 +1178,8 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
               s.audio_tracks_count,
               s.request_count,
               s.style_tags,
-              CASE
-                WHEN $1 = '' THEN 1
-                WHEN s.normalized_title = $1 THEN 100
-                WHEN s.normalized_primary_artist_name = $1 THEN 90
-                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 85
-                WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 70
-                WHEN lower(s.title_initials) LIKE $4 THEN 65
-                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $4) THEN 62
-                WHEN s.normalized_primary_artist_name LIKE $2
-                  OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 60
-                WHEN s.title_pinyin LIKE $2 THEN 50
-                WHEN lower(s.title_initials) LIKE $2 THEN 45
-                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2) THEN 42
-                WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 35
-                ELSE 0
-              END AS score,
-              CASE
-                WHEN $1 = '' THEN 'default'
-                WHEN s.normalized_title = $1 THEN 'title'
-                WHEN s.normalized_primary_artist_name = $1
-                  OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') = $1) THEN 'artist'
-                WHEN s.normalized_title LIKE $2 OR similarity(s.normalized_title, $1) > 0.25 THEN 'normalized_title'
-                WHEN lower(s.title_initials) LIKE $4 THEN 'initials'
-                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $4) THEN 'artist'
-                WHEN s.normalized_primary_artist_name LIKE $2
-                  OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3) THEN 'artist'
-                WHEN s.title_pinyin LIKE $2 THEN 'pinyin'
-                WHEN lower(s.title_initials) LIKE $2 THEN 'initials'
-                WHEN EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2) THEN 'artist'
-                WHEN EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3) THEN 'style'
-                ELSE 'default'
-              END AS match_reason,
+              ${scoreExpr} AS score,
+              ${matchReasonExpr} AS match_reason,
               s.id AS asset_id,
               s.file_name,
               s.file_path,
@@ -993,18 +1190,7 @@ export class PgKtvIndexReadRepository implements KtvIndexReadRepository {
               s.missing_at
        FROM ktv_songs s
        WHERE s.missing_at IS NULL${extraWhere}
-         AND (
-           $1 = ''
-           OR s.normalized_title = $1
-           OR s.normalized_title LIKE $2
-           OR similarity(s.normalized_title, $1) > 0.25
-           OR s.title_pinyin LIKE $2
-           OR lower(s.title_initials) LIKE $2
-           OR s.normalized_primary_artist_name LIKE $2
-           OR EXISTS (SELECT 1 FROM unnest(s.artist_initials) AS ai(val) WHERE ai.val LIKE $2)
-           OR EXISTS (SELECT 1 FROM unnest(s.artist_names) AS artist(artist_name) WHERE replace(lower(artist_name), ' ', '') LIKE $2 OR artist_name ILIKE $3)
-           OR EXISTS (SELECT 1 FROM unnest(s.style_tags) AS tag(tag_name) WHERE replace(lower(tag_name), ' ', '') LIKE $2 OR tag_name ILIKE $3)
-         )
+         AND ${searchWhere}
        ORDER BY ${matchedSongOrder}
        LIMIT ${limitParam} OFFSET ${offsetParam}`,
       values

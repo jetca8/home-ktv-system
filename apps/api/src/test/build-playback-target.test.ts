@@ -43,13 +43,14 @@ describe("buildPlaybackTarget", () => {
         requestedByName: "阿飞",
         requestedByUserPhone: "13800138000"
       },
-      nextQueueEntryPreview: {
+      nextQueueEntryPreview: expect.objectContaining({
         queueEntryId: "queue-next",
         songTitle: "后来",
         artistName: "刘若英",
+        playbackUrl: `http://ktv.local/media/nas/${next.assetId}`,
         requestedByName: "小王",
         requestedByUserPhone: "13900139000"
-      }
+      })
     });
   });
 

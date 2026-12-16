@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import java.io.File
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -74,6 +75,8 @@ class MainActivity : Activity() {
     private lateinit var nextSampleButton: Button
     private lateinit var libVlc: LibVLC
     private lateinit var mediaPlayer: MediaPlayer
+    private lateinit var nextSongPreloadCache: NextSongPreloadCache
+    private var playingStartedAtMs = 0L
 
     private val progressHandler = Handler(Looper.getMainLooper())
     private val roomHandler = Handler(Looper.getMainLooper())
@@ -148,6 +151,7 @@ class MainActivity : Activity() {
         val preferences = getSharedPreferences(PREFERENCES_NAME, MODE_PRIVATE)
         showPlayingQrPreference = preferences.getBoolean(PREFERENCE_SHOW_PLAYING_QR, true)
 
+        nextSongPreloadCache = NextSongPreloadCache(File(cacheDir, "next-song-preload"))
         buildLayout()
         setupPlayer()
 
@@ -203,6 +207,9 @@ class MainActivity : Activity() {
         }
         if (::libVlc.isInitialized) {
             libVlc.release()
+        }
+        if (::nextSongPreloadCache.isInitialized) {
+            nextSongPreloadCache.close()
         }
         super.onDestroy()
     }
@@ -677,7 +684,7 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "后端 API 地址（例如 http://192.168.1.152:4000）"
+            text = "后端 API 地址（例如 http://192.168.1.21:4000）"
             textSize = 14f
         })
         val apiUrlInput = EditText(this).apply {
@@ -919,7 +926,11 @@ class MainActivity : Activity() {
         renderedNoticeMessage = null
         sentTelemetryKeys.clear()
         playbackErrorRecovery.clear()
+        playingStartedAtMs = 0L
         currentMediaUrl = null
+        if (::nextSongPreloadCache.isInitialized) {
+            nextSongPreloadCache.updateDesiredNext(null)
+        }
         if (::mediaPlayer.isInitialized && mediaPlayer.hasMedia()) {
             mediaPlayer.stop()
         }
@@ -1074,6 +1085,10 @@ class MainActivity : Activity() {
             return
         }
 
+        if (::nextSongPreloadCache.isInitialized) {
+            nextSongPreloadCache.updateDesiredNext(snapshot.currentTarget?.nextQueueEntryPreview)
+        }
+
         val action = RoomPlaybackDecision.decide(snapshot, activeTarget, switchInFlight)
         logSnapshotDecision(snapshot, action)
         when (action) {
@@ -1177,7 +1192,13 @@ class MainActivity : Activity() {
             roomHandler.postDelayed({ suppressReplacementTerminalEvents = false }, MEDIA_REPLACEMENT_SUPPRESSION_MS)
             mediaPlayer.stop()
         }
-        val media = Media(libVlc, Uri.parse(url))
+        playingStartedAtMs = 0L
+        val playableUrl = if (::nextSongPreloadCache.isInitialized) {
+            nextSongPreloadCache.toPlayableProxyUrl(url)
+        } else {
+            url
+        }
+        val media = Media(libVlc, Uri.parse(playableUrl))
         media.setHWDecoderEnabled(true, false)
         media.addOption(":file-caching=1200")
         media.addOption(":network-caching=1200")
@@ -1338,6 +1359,9 @@ class MainActivity : Activity() {
             MediaPlayer.Event.Opening -> setStatus("正在打开媒体")
             MediaPlayer.Event.Buffering -> setStatus("缓冲中 ${event.buffering.toInt()}%")
             MediaPlayer.Event.Playing -> {
+                if (playingStartedAtMs == 0L) {
+                    playingStartedAtMs = SystemClock.elapsedRealtime()
+                }
                 applyPendingTrackSelection()
                 val target = activeTarget
                 setStatus(if (target != null) "正在播放 · ${target.vocalMode.displayVocalMode()}" else "正在播放")
@@ -1405,7 +1429,10 @@ class MainActivity : Activity() {
                 }
             }
 
-            MediaPlayer.Event.TimeChanged,
+            MediaPlayer.Event.TimeChanged -> {
+                updateProgress()
+                maybeTriggerNextSongPrefetch()
+            }
             MediaPlayer.Event.LengthChanged -> updateProgress()
             MediaPlayer.Event.ESAdded,
             MediaPlayer.Event.ESDeleted,
@@ -1414,6 +1441,20 @@ class MainActivity : Activity() {
                 refreshAudioTrackText()
             }
         }
+    }
+
+    private fun maybeTriggerNextSongPrefetch() {
+        if (!roomModeActive || switchInFlight || !::nextSongPreloadCache.isInitialized || !::mediaPlayer.isInitialized) {
+            return
+        }
+        val startedAt = playingStartedAtMs
+        val stablePlaying = mediaPlayer.isPlaying &&
+            startedAt > 0L &&
+            (SystemClock.elapsedRealtime() - startedAt) >= IDLE_PREFETCH_START_DELAY_MS
+        nextSongPreloadCache.triggerPrefetchIfIdle(
+            isPlaybackHealthy = stablePlaying,
+            currentPlaybackUrl = currentMediaUrl,
+        )
     }
 
     private fun recoverFromPlaybackError(): Boolean {
