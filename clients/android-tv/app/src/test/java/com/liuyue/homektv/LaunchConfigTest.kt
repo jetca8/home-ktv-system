@@ -13,7 +13,7 @@ class LaunchConfigTest {
             rawMediaUrl = "   ",
         )
 
-        assertEquals("http://192.168.1.152:4000", config.apiBaseUrl)
+        assertEquals("http://192.168.1.21:4000", config.apiBaseUrl)
         assertEquals("living-room", config.roomSlug)
         assertNull(config.mediaUrl)
     }

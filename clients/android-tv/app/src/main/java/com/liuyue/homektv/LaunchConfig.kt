@@ -8,7 +8,7 @@ data class LaunchConfig(
     val deviceName: String,
 ) {
     companion object {
-        const val DEFAULT_API_BASE_URL = "http://192.168.1.152:4000"
+        const val DEFAULT_API_BASE_URL = "http://192.168.1.21:4000"
         private const val DEFAULT_ROOM_SLUG = "living-room"
         const val DEFAULT_DEVICE_NAME = "HomeKTV Android TV"
 

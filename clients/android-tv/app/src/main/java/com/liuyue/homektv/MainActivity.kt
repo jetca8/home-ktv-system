@@ -677,7 +677,7 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "后端 API 地址（例如 http://192.168.1.152:4000）"
+            text = "后端 API 地址（例如 http://192.168.1.21:4000）"
             textSize = 14f
         })
         val apiUrlInput = EditText(this).apply {
