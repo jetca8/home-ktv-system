@@ -1528,7 +1528,7 @@ function SearchResults({
   t
 }: {
   controller: RoomControllerState;
-  onSongQueued?: () => void;
+  onSongQueued?: (() => void) | undefined;
   t: TFunction;
 }) {
   const nas = controller.songSearch?.nas ?? null;
@@ -1568,7 +1568,7 @@ function SearchNasSongRows({
   t
 }: {
   controller: RoomControllerState;
-  onSongQueued?: () => void;
+  onSongQueued?: (() => void) | undefined;
   result: SongSearchNasResult;
   t: TFunction;
 }) {

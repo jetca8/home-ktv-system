@@ -107,8 +107,10 @@ object PlayerContractsJson {
     private fun queueEntryPreviewFromJson(json: JSONObject?, fallbackQueueEntryId: String): QueueEntryPreview {
         return QueueEntryPreview(
             queueEntryId = json?.optString("queueEntryId", fallbackQueueEntryId) ?: fallbackQueueEntryId,
+            assetId = json?.optNullableString("assetId"),
             songTitle = json?.optString("songTitle", "当前歌曲") ?: "当前歌曲",
             artistName = json?.optString("artistName", "") ?: "",
+            playbackUrl = json?.optNullableString("playbackUrl"),
             requestedByUserPhone = json?.optNullableString("requestedByUserPhone"),
             requestedByName = json?.optNullableString("requestedByName"),
         )

@@ -32,6 +32,10 @@ describe("PgKtvIndexReadRepository", () => {
         extension: ".mkv",
         sizeBytes: 123456,
         audioTrackCount: 1,
+        resolutionLabel: "SD",
+        versionType: "Official",
+        isKtv: false,
+        videoCodec: null,
         styleTags: ["流行", "KTV必点"],
         category: "流行",
         queueState: "not_queued",
@@ -53,7 +57,7 @@ describe("PgKtvIndexReadRepository", () => {
     expect(searchQuery?.text).not.toContain("JOIN ktv_style_tags");
     expect(searchQuery?.text).not.toContain("JOIN ktv_style_groups");
     expect(searchQuery?.text).not.toContain("st.tag_id");
-    expect(searchQuery?.values).toEqual(["七里香", "%七里香%", "%七里香%", 10]);
+    expect(searchQuery?.values).toEqual(["七里香", "七里香", "%七里香%", "%七里香%", 0.25, 10, 0]);
   });
 
   it("maps queued and unreadable indexed assets to explicit queue states", async () => {
@@ -86,6 +90,43 @@ describe("PgKtvIndexReadRepository", () => {
     ]);
   });
 
+  it("enforces exact pinyin initials, two-token cross matching, and configurable similarity threshold", async () => {
+    const prevThreshold = process.env.SEARCH_SIMILARITY_THRESHOLD;
+    process.env.SEARCH_SIMILARITY_THRESHOLD = "0.45";
+    try {
+      const db = new ScriptedKtvIndexDb();
+      const repository = new PgKtvIndexReadRepository(db);
+
+      // 1. Single ASCII token: exact initials only (no LIKE substring match)
+      await repository.searchIndexedSongs({ query: "ldh" });
+      const asciiSingle = db.queries.at(-1)!;
+      expect(asciiSingle.text).toContain("lower(s.title_initials) = $1");
+      expect(asciiSingle.text).toContain("lower(ai.val) = $1");
+      expect(asciiSingle.text).not.toContain("LIKE");
+      expect(asciiSingle.values).toEqual(["ldh", "\\mldh\\M", 50, 0]);
+
+      // 2. Two-token cross matching (e.g. "ldh wqs" or "忘情 刘德")
+      await repository.searchIndexedSongs({ query: "ldh wqs" });
+      const asciiTwo = db.queries.at(-1)!;
+      expect(asciiTwo.text).toContain("lower(s.title_initials) = $1");
+      expect(asciiTwo.text).toContain("lower(ai.val) = $3");
+      expect(asciiTwo.text).toContain("lower(s.title_initials) = $3");
+      expect(asciiTwo.text).toContain("lower(ai.val) = $1");
+      expect(asciiTwo.values).toEqual(["ldh", "\\mldh\\M", "wqs", "\\mwqs\\M", "ldhwqs", "\\mldh\\s+wqs\\M", 50, 0]);
+
+      // 3. Chinese single-token respects SEARCH_SIMILARITY_THRESHOLD from env
+      await repository.searchIndexedSongs({ query: "忘情水" });
+      const cnSingle = db.queries.at(-1)!;
+      expect(cnSingle.values).toEqual(["忘情水", "忘情水", "%忘情水%", "%忘情水%", 0.45, 50, 0]);
+    } finally {
+      if (prevThreshold === undefined) {
+        delete process.env.SEARCH_SIMILARITY_THRESHOLD;
+      } else {
+        process.env.SEARCH_SIMILARITY_THRESHOLD = prevThreshold;
+      }
+    }
+  });
+
   it("lists discovery artist and genre summaries from the full active catalog", async () => {
     const db = new ScriptedKtvIndexDb();
     const repository = new PgKtvIndexReadRepository(db);
@@ -109,7 +150,7 @@ describe("PgKtvIndexReadRepository", () => {
     const artistQuery = db.queries.find((query) => query.text.includes("WITH song_artists AS"));
     expect(artistQuery?.text).toContain("unnest(");
     expect(artistQuery?.text).toContain("s.missing_at IS NULL");
-    expect(artistQuery?.text).toMatch(/ORDER BY song_count DESC,\s*play_count DESC,\s*artist_name ASC/u);
+    expect(artistQuery?.text).toMatch(/ORDER BY coalesce\(max\(ka\.popularity_score\), 0\) DESC,[\s\S]*song_count DESC,\s*play_count DESC,\s*sa\.artist_name ASC/u);
     const genreQuery = db.queries.find((query) => query.text.includes("genre_catalog"));
     expect(genreQuery?.text).toContain("unnest(active_songs.style_tags)");
     expect(genreQuery?.text).toMatch(/ORDER BY song_count DESC,\s*play_count DESC,\s*genre ASC/u);

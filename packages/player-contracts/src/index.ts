@@ -17,8 +17,10 @@ export const DEFAULT_ROOM_VOLUME_PERCENT = 50;
 
 export interface QueueEntryPreview {
   queueEntryId: QueueEntryId;
+  assetId?: AssetId | null;
   songTitle: string;
   artistName: string;
+  playbackUrl?: string | null;
   requestedByUserPhone?: string | null;
   requestedByName?: string | null;
 }

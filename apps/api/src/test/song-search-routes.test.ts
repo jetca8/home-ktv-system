@@ -53,13 +53,13 @@ describe("song search routes", () => {
 
     expect(response.statusCode).toBe(200);
     expect(ktvIndex.searchCalls).toEqual([
-      {
+      expect.objectContaining({
         query: "七里香",
-        limit: 20,
+        limit: 50,
         versionsPerSong: 4,
         queuedIndexedAssetIds: ["ktv-asset-qilixiang-main"],
         unreadableIndexedAssetIds: []
-      }
+      })
     ]);
     const body = response.json();
     expect(body).not.toHaveProperty("local");
