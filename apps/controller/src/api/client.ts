@@ -172,7 +172,7 @@ export async function searchSongs(input: {
   const init: RequestInit = input.signal ? { signal: input.signal } : {};
   return fetchController<SongSearchResponse>(
     `/rooms/${encodeURIComponent(input.roomSlug)}/songs/search?q=${encodeURIComponent(input.query)}&limit=${
-      input.limit ?? 30
+      input.limit ?? 50
     }`,
     init
   );

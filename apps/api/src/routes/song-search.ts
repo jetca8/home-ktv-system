@@ -36,7 +36,7 @@ export async function registerSongSearchRoutes(
       }
 
       const query = String(request.query.q ?? "");
-      const limit = parseBoundedInt(request.query.limit, 30, 1, 50);
+      const limit = parseBoundedInt(request.query.limit, 50, 1, 50);
       const offset = parseBoundedInt(request.query.offset, 0, 0, 10000);
       const language = String(request.query.lang ?? request.query.language ?? "").trim() || undefined;
       const decade = String(request.query.decade ?? "").trim() || undefined;

@@ -1430,6 +1430,13 @@ function SearchOverlay({
   onCommitHistory(query: string): void;
   t: TFunction;
 }) {
+  const clearSearchOnNextFocusRef = useRef(false);
+  const handleSearchInputFocusOrClick = () => {
+    if (clearSearchOnNextFocusRef.current && controller.songSearchQuery.trim().length > 0) {
+      clearSearchOnNextFocusRef.current = false;
+      controller.setSongSearchQuery("");
+    }
+  };
   const hasQuery = controller.songSearchQuery.trim().length > 0;
   const submitSearch = () => {
     const query = controller.songSearchQuery.trim();
@@ -1461,7 +1468,12 @@ function SearchOverlay({
             aria-label={t("search.inputAria")}
             className="search-input"
             value={controller.songSearchQuery}
-            onChange={(event) => controller.setSongSearchQuery(event.currentTarget.value)}
+            onFocus={handleSearchInputFocusOrClick}
+            onClick={handleSearchInputFocusOrClick}
+            onChange={(event) => {
+              clearSearchOnNextFocusRef.current = false;
+              controller.setSongSearchQuery(event.currentTarget.value);
+            }}
             placeholder={t("search.placeholder")}
           />
           <button className="primary-button" type="submit">{t("search.submit")}</button>
@@ -1470,6 +1482,9 @@ function SearchOverlay({
         {hasQuery ? (
           <SearchResults
             controller={controller}
+            onSongQueued={() => {
+              clearSearchOnNextFocusRef.current = true;
+            }}
             t={t}
           />
         ) : (
@@ -1484,6 +1499,7 @@ function SearchOverlay({
                   key={query}
                   type="button"
                   onClick={() => {
+                    clearSearchOnNextFocusRef.current = false;
                     controller.setSongSearchQuery(query);
                     onCommitHistory(query);
                     controller.submitSongSearch();
@@ -1508,9 +1524,11 @@ function SearchOverlay({
 
 function SearchResults({
   controller,
+  onSongQueued,
   t
 }: {
   controller: RoomControllerState;
+  onSongQueued?: () => void;
   t: TFunction;
 }) {
   const nas = controller.songSearch?.nas ?? null;
@@ -1527,7 +1545,7 @@ function SearchResults({
           {nas.results.length > 0 ? (
             <div className="indexed-result-list compact-result-list">
               {nas.results.map((result) => (
-                <SearchNasSongRows controller={controller} key={result.songId} result={result} t={t} />
+                <SearchNasSongRows controller={controller} key={result.songId} onSongQueued={onSongQueued} result={result} t={t} />
               ))}
             </div>
           ) : (
@@ -1545,10 +1563,12 @@ function SearchResults({
 
 function SearchNasSongRows({
   controller,
+  onSongQueued,
   result,
   t
 }: {
   controller: RoomControllerState;
+  onSongQueued?: () => void;
   result: SongSearchNasResult;
   t: TFunction;
 }) {
@@ -1577,7 +1597,11 @@ function SearchNasSongRows({
               className="primary-button compact-queue-button"
               type="button"
               disabled={!canClick}
-              onClick={() => (canClick ? controller.requestAddNasAsset(version.assetId, result.title, version.queueState) : undefined)}
+              onClick={() => {
+                if (!canClick) return;
+                onSongQueued?.();
+                controller.requestAddNasAsset(version.assetId, result.title, version.queueState);
+              }}
             >
               {buttonLabel}
             </button>

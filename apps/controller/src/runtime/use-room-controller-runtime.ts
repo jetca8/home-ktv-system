@@ -228,7 +228,7 @@ export function useRoomControllerRuntime(): RoomControllerState {
         const response = await searchSongs({
           roomSlug: initial.roomSlug,
           query,
-          limit: 30,
+          limit: 50,
           signal: abortController.signal
         });
         if (searchRequestIdRef.current === requestId && response.query === songSearchQueryRef.current) {

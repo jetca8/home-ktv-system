@@ -261,7 +261,7 @@ describe("mobile controller runtime", () => {
     render(<App />);
 
     await screen.findByRole("button", { name: "打开搜索" });
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=&limit=30")).toBe(true);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=&limit=50")).toBe(true);
     expect(requests.some((request) => request.url.startsWith("/rooms/living-room/songs/discovery?"))).toBe(true);
     expect(requests.some((request) => request.url.endsWith("/available-songs"))).toBe(false);
   });
@@ -651,11 +651,11 @@ describe("mobile controller runtime", () => {
       controller.current?.setSongSearchQuery("qlx");
     });
     await vi.advanceTimersByTimeAsync(249);
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=30")).toBe(false);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=50")).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
 
     await flush();
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=30")).toBe(true);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=50")).toBe(true);
   });
 
   it("submits the latest song search query immediately", async () => {
@@ -674,7 +674,7 @@ describe("mobile controller runtime", () => {
     });
     await flush();
 
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=30")).toBe(true);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=50")).toBe(true);
   });
 
   it("sends selected assetId when adding a song version", async () => {
@@ -1149,13 +1149,13 @@ describe("mobile controller runtime", () => {
 
     fireEvent.change(searchInput, { target: { value: "qlx" } });
     await vi.advanceTimersByTimeAsync(250);
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=30")).toBe(true);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=qlx&limit=50")).toBe(true);
 
     requests.length = 0;
     fireEvent.change(searchInput, { target: { value: "晴天" } });
     fireEvent.submit(searchInput.closest("form")!);
     await flush();
-    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=%E6%99%B4%E5%A4%A9&limit=30")).toBe(true);
+    expect(requests.some((request) => request.url === "/rooms/living-room/songs/search?q=%E6%99%B4%E5%A4%A9&limit=50")).toBe(true);
   });
 
   it("renders NAS search results as one-layer compact file rows with selected asset add buttons", async () => {
